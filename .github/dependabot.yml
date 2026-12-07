@@ -1,0 +1,23 @@
+# El repo es un WordPress en producción: los package.json/composer.json que
+# hay vienen dentro de core, del tema por defecto o de plugins de terceros, y
+# no se instalan ni se compilan en el server. Se actualizan con WordPress y
+# los plugins, no con Dependabot.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    exclude-paths:
+      - "wp-content/themes/twentytwentyfive/**"
+      - "wp-includes/**"
+      - "wp-content/plugins/**"
+  - package-ecosystem: composer
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    exclude-paths:
+      - "wp-includes/**"
+      - "wp-content/plugins/**"
