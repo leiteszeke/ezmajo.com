@@ -77,7 +77,7 @@ Selling for real still needs the legal items below (conditions of sale, gestor O
 - [x] Transactional email (2026-10-04): Brevo SMTP via `wp-content/mu-plugins/ezmajo-smtp.php`; credentials only in the
       server's wp-config.php (`EZMAJO_SMTP_USER` / `EZMAJO_SMTP_PASS`). ezmajo.com authenticated in Brevo; Route 53 has
       brevo-code TXT, DKIM CNAMEs brevo1/brevo2, `_dmarc` (p=none) and SPF `include:spf.improvmx.com include:spf.brevo.com`.
-      Brevo only accepts SMTP from authorised IPs (Settings → Seguridad). The site runs on the ezequielito server since 2026-10-22: 5.189.143.47 / 2a02:c207:2332:6264::1 (SMTP login from it works, checked 2026-12-07). The old server 66.97.39.108 / 2800:6c0:3::659 is gone; drop it from that list
+      Brevo only accepts SMTP from authorised IPs (Settings → Seguridad): only the current server, ezequielito (since 2026-10-22), 5.189.143.47; the old server 66.97.39.108 / 2800:6c0:3::659 was removed. SMTP login from it checked 2026-12-07
       — a new server IP needs adding there. mail-tester.com: 9.3/10, SPF/DKIM/DMARC pass. Later: DMARC to p=quarantine.
 - [ ] Correos (garment shipping): contract with Correos (contract, client number, labeler code) and the plugin
       user/password from the Correos sales rep; download the official WooCommerce plugin from correos.es, install it,
