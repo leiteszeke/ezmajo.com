@@ -1,11 +1,50 @@
 import { recordPluginActivity } from '@shared/api/DataApi';
-import { activatePlugin, installPlugin } from '@shared/api/wp';
+import { getAllPlugins, installPlugin } from '@shared/api/wp';
+import apiFetch from '@wordpress/api-fetch';
 import { useEffect, useState } from '@wordpress/element';
+import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { external, Icon } from '@wordpress/icons';
 
+// The card names what wordpress.org calls this slug, since the model's name could be another plugin's.
+const useDirectoryName = (slug) => {
+	const [name, setName] = useState(null);
+	useEffect(() => {
+		let cancelled = false;
+		const url = new URL('https://api.wordpress.org/plugins/info/1.2/');
+		url.searchParams.set('action', 'plugin_information');
+		url.searchParams.set('request[slug]', slug);
+		fetch(url)
+			.then((response) => (response.ok ? response.json() : null))
+			.then((info) => {
+				if (!cancelled && info?.slug === slug) {
+					setName(decodeEntities(info.name ?? ''));
+				}
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [slug]);
+	return name;
+};
+
+// The plugin in exactly this slug's folder; a search would also match another plugin's text.
+const activate = async (slug) => {
+	const plugin = (await getAllPlugins()).find(
+		({ plugin }) => plugin.split('/')[0] === slug,
+	);
+	if (!plugin) throw new Error('Plugin not found');
+	return apiFetch({
+		path: `/wp/v2/plugins/${plugin.plugin}`,
+		method: 'POST',
+		data: { status: 'active' },
+	});
+};
+
 export const InstallPlugin = ({ inputs, onConfirm, onCancel }) => {
 	const [status, setStatus] = useState('idle');
+	const directoryName = useDirectoryName(inputs.pluginSlug);
 	const handleConfirm = () => {
 		setStatus('installing');
 	};
@@ -40,11 +79,11 @@ export const InstallPlugin = ({ inputs, onConfirm, onCancel }) => {
 
 			if (status === 'activating') {
 				try {
-					await activatePlugin(inputs.pluginSlug);
+					await activate(inputs.pluginSlug);
 				} catch {
 					try {
 						await new Promise((r) => setTimeout(r, 500));
-						await activatePlugin(inputs.pluginSlug);
+						await activate(inputs.pluginSlug);
 					} catch {
 						if (!cancelled) setStatus('error');
 						return;
@@ -123,12 +162,15 @@ export const InstallPlugin = ({ inputs, onConfirm, onCancel }) => {
 						)}
 					</p>
 					<div className="flex-col gap-1">
-						{inputs.pluginName && (
-							<div className="flex-1 font-bold">{inputs.pluginName}</div>
+						{directoryName && (
+							<div className="flex-1 font-bold">{directoryName}</div>
 						)}
+						<div className="flex-1 text-xs text-gray-700">
+							{inputs.pluginSlug}
+						</div>
 						<a
 							className="text-xs flex flex-1 items-end text-gray-900 hover:text-gray-900 hover:decoration-solid"
-							href={`https://wordpress.org/plugins/${inputs.pluginSlug}`}
+							href={`https://wordpress.org/plugins/${encodeURIComponent(inputs.pluginSlug)}/`}
 							target="_blank"
 							rel="noopener noreferrer"
 						>

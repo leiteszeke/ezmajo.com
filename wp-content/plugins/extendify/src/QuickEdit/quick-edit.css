@@ -103,6 +103,12 @@ html .extendify-quick-edit-canvas * {
 	@apply pointer-events-auto!;
 }
 
+/* WordPress 7.2 covers the canvas with a focus target that clicks must pass through. */
+/* no-prefix */
+html .extendify-quick-edit-canvas [style*="pointer-events: none"] {
+	@apply pointer-events-none!;
+}
+
 /* Restore pointer-events on `.wp-block-button` wrapper divs inside
    highlighter-mode. The agent ships a secondary rule (in agent.css) that
    drops pointer-events on `.wp-block-button` whenever the parent

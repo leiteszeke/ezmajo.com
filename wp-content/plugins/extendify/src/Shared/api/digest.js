@@ -23,6 +23,7 @@ const describeError = (e) => {
 		name: e?.name || 'Error',
 		// WordPress localizes the message; the code is what groups it.
 		code: e?.code,
+		...(typeof e?.body === 'string' && { body: e.body.slice(0, 300) }),
 	};
 };
 

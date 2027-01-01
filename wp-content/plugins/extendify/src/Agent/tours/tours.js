@@ -18,7 +18,9 @@ const tours = {
 	'library-tour': libraryTour,
 	// 'style-editor-tour': styleEditor,
 	'users-screen-tour': usersScreen,
-	'site-assistant-tour': siteAssistant,
+	...(!window.extSharedData?.hideSiteAssistant && {
+		'site-assistant-tour': siteAssistant,
+	}),
 };
 
 addFilter('extendify.tours', 'extendify/extra-tours', (tours) => {

@@ -5,12 +5,15 @@ namespace Extendify\Notifications;
 defined('ABSPATH') || die('No direct access.');
 
 use Extendify\Config;
+use Extendify\Mcp\Availability as Mcp;
+use Extendify\Mcp\Connections;
+use Extendify\Mcp\Profile;
 use Extendify\PartnerData;
 use Extendify\SiteVisibility;
 use Extendify\SiteSettings;
 
 /**
- * The site conditions a notification can ask to be gated on, each mapped to the
+ * The site or user conditions a notification can ask to be gated on, each mapped to the
  * predicate that answers it. A notification without a trigger is unconditional.
  */
 class Triggers
@@ -21,6 +24,7 @@ class Triggers
         'unpublished' => 'siteUnpublished',
         'trial-block' => 'onExpiredTrialDomain',
         'search-engine-block' => 'searchEnginesBlocked',
+        'mcp-not-connected' => 'mcpNotConnected',
     ];
 
     // phpcs:ignore PSR12.Properties.ConstantVisibility.NotFound -- 7.0 floor: no const visibility
@@ -32,7 +36,16 @@ class Triggers
             return true;
         }
 
-        if (!is_string($trigger) || !isset(self::PREDICATES[$trigger])) {
+        if (!is_string($trigger)) {
+            return false;
+        }
+
+        if (str_starts_with($trigger, 'launch-month-')) {
+            $month = substr($trigger, strlen('launch-month-'));
+            return (string) (int) $month === $month && self::launchedInMonth((int) $month);
+        }
+
+        if (!isset(self::PREDICATES[$trigger])) {
             return false;
         }
 
@@ -49,6 +62,13 @@ class Triggers
         return PartnerData::setting('useSearchEngineBlock')
             && SiteVisibility::searchEnginesBlocked()
             && (PartnerData::setting('showAIAgents') || Config::preview('ai-agent'));
+    }
+
+    private static function mcpNotConnected()
+    {
+        return Profile::mayList()
+            && !Mcp::turnedOff()
+            && !Connections::everConnected(\get_current_user_id());
     }
 
     // Substring match, mirroring the domain-suggestion matcher in src/Assist/lib/domains.js.
@@ -74,14 +94,26 @@ class Triggers
 
     private static function olderThanTrialWindow()
     {
-        $createdAt = SiteSettings::getSiteCreatedAt();
-        $createdAt = $createdAt === null ? false : strtotime($createdAt);
+        $age = self::secondsSince(SiteSettings::getSiteCreatedAt());
 
-        // A zero MySQL date parses to a negative timestamp, not false, and must not block.
-        if ($createdAt === false || $createdAt <= 0) {
-            return false;
-        }
+        return $age !== null && $age >= self::TRIAL_WINDOW_DAYS * DAY_IN_SECONDS;
+    }
 
-        return $createdAt <= (time() - (self::TRIAL_WINDOW_DAYS * DAY_IN_SECONDS));
+    private static function launchedInMonth(int $month): bool
+    {
+        $age = self::secondsSince(SiteSettings::getLaunchCompletedAt());
+
+        return $month >= 1
+            && $age !== null
+            && $age >= ($month - 1) * 30 * DAY_IN_SECONDS
+            && $age < $month * 30 * DAY_IN_SECONDS;
+    }
+
+    private static function secondsSince($date)
+    {
+        $timestamp = $date === null ? false : strtotime($date);
+
+        // A zero MySQL date parses negative, not false.
+        return $timestamp > 0 ? time() - $timestamp : null;
     }
 }

@@ -11,6 +11,8 @@ defined('ABSPATH') || die('No direct access.');
 use Extendify\Mcp\Availability;
 use Extendify\Mcp\Connections;
 use Extendify\Mcp\Log;
+use Extendify\Shared\Services\AutoUpdate\AutoUpdateReport;
+use Extendify\Shared\Services\Cron;
 use Extendify\Shared\Services\Sanitizer;
 use Extendify\PartnerData;
 
@@ -66,7 +68,7 @@ class Insights
             \add_action('init', function () {
                 // Run this once but wait 10 minutes.
                 \wp_schedule_single_event((time() + 10 * MINUTE_IN_SECONDS), 'extendify_insights');
-                \spawn_cron();
+                Cron::spawn();
             });
         }
 
@@ -152,6 +154,9 @@ class Insights
                 'lastUpdatedPost' => $this->getLastUpdatedPost('post'),
                 'lastLoginAdmin' => $this->getLastAdminLogin(),
                 'hasImprint' => $this->hasImprint(),
+                'pluginsDetail' => $this->reported([AutoUpdateReport::class, 'plugins']),
+                'themesDetail' => $this->reported([AutoUpdateReport::class, 'themes']),
+                'coreAutoUpdate' => $this->reported([AutoUpdateReport::class, 'core']),
             ]);
 
             if (Availability::offered()) {
@@ -160,6 +165,20 @@ class Insights
 
             return $insights;
         });
+    }
+
+    /**
+     * @param callable $report - One part of the auto-update report.
+     * @return mixed - Its answer, or null when it threw.
+     */
+    private function reported(callable $report)
+    {
+        // Other plugins' update filters run inside the report; a throw there must not stop the check-in.
+        try {
+            return $report();
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 
     /**

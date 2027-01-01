@@ -14,6 +14,8 @@ const isExternalUrl = (url) => {
 };
 
 export const customComponents = {
+	// A reply's image loads on sight, so its URL could carry site data out.
+	img: () => null,
 	a: ({ href, children }) => {
 		const isExternal = isExternalUrl(href);
 

@@ -22,6 +22,25 @@ class BlocksUpdater
     protected $classesToTarget = ['extendify-image-import', 'ext-import'];
 
     /**
+     * Whether an image failed to import, so the runner can count the post's failures.
+     *
+     * @var bool
+     */
+    public $failed = false;
+
+    /**
+     * Whether a failed image drops its import class, leaving the remote image in place.
+     *
+     * @var bool
+     */
+    protected $giveUp;
+
+    public function __construct($giveUp = false)
+    {
+        $this->giveUp = $giveUp;
+    }
+
+    /**
      * Update the content of the blocks in a specific post.
      *
      * @param \WP_Post $post WordPress post.
@@ -46,11 +65,15 @@ class BlocksUpdater
     protected function processAndMutateBlocks($blocks, $author)
     {
         return array_map(function ($block) use ($author) {
-            $block = $this->processBlock($block, $author);
+            $processed = $this->processBlock($block, $author);
 
-            if (is_wp_error($block)) {
-                return $block;
+            // serialize_blocks() fatals on a WP_Error, which stalled the whole import.
+            if (is_wp_error($processed)) {
+                $this->failed = true;
+                $processed = $this->giveUp ? $this->withoutImportClass($block) : $block;
             }
+
+            $block = $processed;
 
             if (!empty($block['innerBlocks']) && !is_null($block['blockName'])) {
                 $block['innerBlocks'] = $this->processAndMutateBlocks($block['innerBlocks'], $author);
@@ -101,17 +124,7 @@ class BlocksUpdater
 
         if (!$image) {
             // If we found the class, but no image, then just remove the class.
-            if ($needsToRemoveClassName) {
-                $block = $this->removeTargetedClassAttribute($block);
-                $block = $this->removeClassAttributeFromAttrs($block);
-                // In some cases the block might become unformatted.
-                $block['innerHTML'] = $this->stripClassTokens($block['innerHTML']);
-                $block['innerContent'] = array_map(function ($item) {
-                    return !is_null($item) ? $this->stripClassTokens($item) : null;
-                }, ($block['innerContent'] ?? []));
-            }
-
-            return $block;
+            return $needsToRemoveClassName ? $this->withoutImportClass($block) : $block;
         }
 
         $upload = (new ImageUploader())->uploadImage($image, $author);
@@ -126,6 +139,24 @@ class BlocksUpdater
         $block = $this->removeTargetedClassAttribute($block);
         $block = $this->removeClassAttributeFromAttrs($block);
 
+        return $block;
+    }
+
+    /**
+     * The block with every import class taken off.
+     *
+     * @param array $block The block.
+     * @return array
+     */
+    protected function withoutImportClass($block)
+    {
+        $block = $this->removeTargetedClassAttribute($block);
+        $block = $this->removeClassAttributeFromAttrs($block);
+        // In some cases the block might become unformatted.
+        $block['innerHTML'] = $this->stripClassTokens($block['innerHTML']);
+        $block['innerContent'] = array_map(function ($item) {
+            return !is_null($item) ? $this->stripClassTokens($item) : null;
+        }, ($block['innerContent'] ?? []));
         return $block;
     }
 

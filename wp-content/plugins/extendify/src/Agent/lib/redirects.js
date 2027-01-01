@@ -1,3 +1,5 @@
+import { safeHref } from '@shared/lib/safe-href';
+
 const { pluginRecommendations = [] } = window?.extAgentData?.agentContext || {};
 const { adminUrl, homeUrl } = window?.extSharedData || {};
 
@@ -10,9 +12,10 @@ export const getPluginSetup = (pluginSlug) => {
 
 const makeRedirectUrl = (url) => {
 	try {
-		return new URL(
+		const setup = new URL(
 			url.replace('{{ADMIN_URL}}', adminUrl).replace('{{HOME_URL}}', homeUrl),
 		).toString();
+		return safeHref(setup) ?? '';
 	} catch (e) {
 		console.error(e);
 		return '';

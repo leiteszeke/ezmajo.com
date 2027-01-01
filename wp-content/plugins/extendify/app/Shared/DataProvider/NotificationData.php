@@ -10,6 +10,7 @@ defined('ABSPATH') || die('No direct access.');
 
 use Extendify\Constants;
 use Extendify\PartnerData;
+use Extendify\Shared\Services\Cron;
 
 /**
  * Fetches and caches the notifications.
@@ -60,7 +61,7 @@ class NotificationData
             if (!\wp_next_scheduled('extendify_notifications_refresh', [$locale])) {
                 \wp_schedule_single_event(time(), 'extendify_notifications_refresh', [$locale]);
                 if (\is_admin()) {
-                    \spawn_cron();
+                    Cron::spawn();
                 }
             }
         }

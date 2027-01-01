@@ -201,26 +201,11 @@ export default {
 			},
 			events: {
 				beforeAttach: async () => {
-					const settingsButton = document.querySelector(
-						`[aria-label="${__('Settings')}"]:not(.is-pressed)`,
-					);
-					if (settingsButton) {
-						settingsButton?.click();
-					} else {
-						document
-							.querySelector('[aria-label="Settings"]:not(.is-pressed)')
-							?.click();
-					}
-
+					// Inspector tab and panel markup changes between WP versions (DataForm in 7.2).
+					await window.wp.data
+						.dispatch('core/edit-post')
+						.openGeneralSidebar('edit-post/document');
 					await waitUntilExists('.interface-interface-skeleton__sidebar');
-					document
-						.querySelector(
-							'.edit-post-sidebar__panel-tab,[data-tab-id="edit-post/document"]',
-						)
-						?.click();
-
-					await waitUntilExists('.editor-post-status');
-					document.querySelector('.edit-post-post-status button')?.click();
 				},
 			},
 		},

@@ -18,6 +18,11 @@ class Connections
      * The client names itself, and the name lands in a usermeta row and a table cell.
      */
     const LABEL_LENGTH = 80;
+
+    /**
+     * Outside prefix(), or all() would list it as a connection.
+     */
+    const CONNECTED = 'extendify_mcp_connected';
     // phpcs:enable PSR12.Properties.ConstantVisibility.NotFound
 
     /**
@@ -87,6 +92,38 @@ class Connections
     }
 
     /**
+     * @param integer $userId - The user who just authorized an assistant.
+     * @return void
+     */
+    public static function markConnected($userId)
+    {
+        \update_user_option((int) $userId, self::CONNECTED, time());
+    }
+
+    /**
+     * Revoking or expiring a connection never clears it.
+     *
+     * @param integer $userId - The user to ask about.
+     * @return boolean
+     */
+    public static function everConnected($userId)
+    {
+        if (\get_user_option(self::CONNECTED, (int) $userId)) {
+            return true;
+        }
+
+        // Rows older than the marker count too; all() would prune the expired ones.
+        foreach (array_keys((array) \get_user_meta((int) $userId)) as $key) {
+            if (str_starts_with($key, self::prefix())) {
+                self::markConnected($userId);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param integer $userId - The user the connection belongs to.
      * @param string  $id     - The connection's id.
      * @return boolean
@@ -97,13 +134,15 @@ class Connections
             return false;
         }
 
+        // A refresh race leaves two rows with one id for a moment.
+        $ended = false;
         foreach (self::all($userId) as $connection) {
             if ($connection['id'] === $id) {
-                return self::end($userId, $connection);
+                $ended = self::end($userId, $connection) || $ended;
             }
         }
 
-        return false;
+        return $ended;
     }
 
     /**

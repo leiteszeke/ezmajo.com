@@ -52,7 +52,7 @@ class Clients
     /**
      * @param string $name         - The name the client gave, or '' for none.
      * @param array  $redirectUris - The addresses it may be sent back to, already checked.
-     * @return array - The client as find() returns it.
+     * @return array|null - The client as find() returns it, or null when no room is left.
      */
     public static function register($name, array $redirectUris)
     {
@@ -63,8 +63,20 @@ class Clients
         uasort($clients, function ($a, $b) {
             return max($a['created'], $a['lastUsed']) <=> max($b['created'], $b['lastUsed']);
         });
-        while (count($clients) >= self::CAP) {
-            array_shift($clients);
+
+        foreach ($clients as $id => $client) {
+            if (count($clients) < self::CAP) {
+                break;
+            }
+
+            if (!self::approved($client)) {
+                unset($clients[$id]);
+            }
+        }
+
+        // Without this, 200 anonymous registrations drop a client the user approved.
+        if (count($clients) >= self::CAP) {
+            return null;
         }
 
         $id = \wp_generate_password(32, false, false);
@@ -74,10 +86,38 @@ class Clients
             'redirectUris' => array_values($redirectUris),
             'created' => $now,
             'lastUsed' => 0,
+            'approved' => 0,
         ];
         \update_option(self::OPTION, $clients, false);
 
         return ['id' => $id, 'name' => $clients[$id]['name'], 'redirectUris' => $clients[$id]['redirectUris']];
+    }
+
+    /**
+     * @param string $clientId - The client the user just allowed on the consent screen.
+     * @return void
+     */
+    public static function approve($clientId)
+    {
+        $clients = self::all();
+        if (!isset($clients[$clientId])) {
+            return;
+        }
+
+        $clients[$clientId]['approved'] = time();
+        \update_option(self::OPTION, $clients, false);
+    }
+
+    /**
+     * @param array $client - A stored client.
+     * @return boolean
+     */
+    private static function approved(array $client)
+    {
+        // An approved client was looked up at least once, so lastUsed stands in.
+        return array_key_exists('approved', $client)
+            ? $client['approved'] > 0
+            : $client['lastUsed'] > 0;
     }
 
     /**
@@ -94,11 +134,23 @@ class Clients
         }
 
         $parts = \wp_parse_url($uri);
-        if (!is_array($parts) || empty($parts['host']) || isset($parts['fragment'])) {
+        if (!is_array($parts) || !self::plainHost($parts['host'] ?? '') || isset($parts['fragment'])) {
             return false;
         }
 
         return ($parts['scheme'] ?? '') === 'https' || self::isLoopback($uri);
+    }
+
+    /**
+     * @param mixed $host - A host as wp_parse_url returned it.
+     * @return boolean
+     */
+    private static function plainHost($host)
+    {
+        // Without this, the consent screen names a look-alike host as the real one.
+        return is_string($host)
+            && $host !== ''
+            && (bool) preg_match('/^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])$/', $host);
     }
 
     /**
@@ -227,7 +279,7 @@ class Clients
 
         return is_array($parts)
             && ($parts['scheme'] ?? '') === 'https'
-            && !empty($parts['host'])
+            && self::plainHost($parts['host'] ?? '')
             && !isset($parts['fragment'])
             && !isset($parts['user'])
             && !isset($parts['pass']);

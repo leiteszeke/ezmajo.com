@@ -18,6 +18,7 @@ export default {
 	dependencies: { plugins: [] },
 	show: () =>
 		!!window.extSharedData?.showChat &&
+		!window.extSharedData?.hideHelpCenter &&
 		!(
 			!!window.extSharedData?.launchCompletedAt &&
 			!!window.extSharedData?.showAIAgents

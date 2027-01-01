@@ -36,7 +36,7 @@ class SimplyBook
      */
     public static function create($code, $key, $newCode)
     {
-        if ($key !== 'simple' || !preg_match('/\[simplybook_widget\]|wp:simplybook\/widget/m', $newCode)) {
+        if ($key !== 'simple' || !has_block('simplybook/widget', $newCode)) {
             return $code;
         }
 

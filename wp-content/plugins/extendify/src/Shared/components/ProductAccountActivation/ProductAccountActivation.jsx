@@ -110,38 +110,38 @@ export const ProductAccountActivation = () => {
 		plugins.length > 0 && (
 			<Dialog open={isOpen} onClose={() => {}} className="extendify-shared">
 				{/* Utilities on the scope-class element itself never match the prefixed CSS. */}
-				<div className="relative z-high">
+				<div className="relative z-max md:z-high selection:bg-selection selection:text-selection-text">
 					<DialogBackdrop
 						transition
 						className="fixed inset-0 bg-black/30 transition-opacity data-closed:opacity-0"
 					/>
 
-					<div className="z-10 fixed top-0 left-0 right-0 bottom-(--extendify-notification-bar-height,0px) flex items-center justify-center p-4 [body:has(#extendify-agent-chat)_&]:ml-96 [body:has(#extendify-agent-chat)_&]:w-[calc(100%-24rem)]">
+					<div className="z-10 fixed top-0 left-0 right-0 bottom-(--extendify-notification-bar-height,0px) flex items-center justify-center p-3 md:p-4 md:[body:has(#extendify-agent-chat)_&]:ml-96 md:[body:has(#extendify-agent-chat)_&]:w-[calc(100%-24rem)]">
 						<DialogPanel
 							transition
 							className="relative w-full max-w-208 max-h-full overflow-hidden flex flex-col bg-white rounded-lg shadow-xl transition-all data-closed:opacity-0 data-closed:scale-95"
 						>
-							<div className="overflow-y-auto">
-								{submitted ? (
+							{submitted ? (
+								<div className="overflow-y-auto">
 									<SetupComplete
 										plugins={submitted}
 										handleClose={() => setIsOpen(false)}
 									/>
-								) : (
-									<SetupPlugins
-										plugins={plugins}
-										setPlugins={setPlugins}
-										handleCreateAccounts={handleCreateAccounts}
-										email={email}
-										setEmail={setEmail}
-										handleClose={handleClose}
-										marketingConsent={marketingConsent}
-										setMarketingConsent={setMarketingConsent}
-										termsAgreed={termsAgreed}
-										setTermsAgreed={setTermsAgreed}
-									/>
-								)}
-							</div>
+								</div>
+							) : (
+								<SetupPlugins
+									plugins={plugins}
+									setPlugins={setPlugins}
+									handleCreateAccounts={handleCreateAccounts}
+									email={email}
+									setEmail={setEmail}
+									handleClose={handleClose}
+									marketingConsent={marketingConsent}
+									setMarketingConsent={setMarketingConsent}
+									termsAgreed={termsAgreed}
+									setTermsAgreed={setTermsAgreed}
+								/>
+							)}
 						</DialogPanel>
 					</div>
 				</div>

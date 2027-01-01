@@ -79,8 +79,8 @@ class Guard
      */
     public static function mark()
     {
-        foreach (self::hooks() as list($hook, $method, $arguments)) {
-            \add_filter($hook, [self::class, $method], 10, $arguments);
+        foreach (self::hooks() as list($hook, $method, $priority, $arguments)) {
+            \add_filter($hook, [self::class, $method], $priority, $arguments);
         }
     }
 
@@ -91,25 +91,26 @@ class Guard
      */
     public static function unmark()
     {
-        foreach (self::hooks() as list($hook, $method)) {
-            \remove_filter($hook, [self::class, $method], 10);
+        foreach (self::hooks() as list($hook, $method, $priority)) {
+            \remove_filter($hook, [self::class, $method], $priority);
         }
     }
 
     /**
-     * @return array - Each hook, the method it calls and how many arguments it takes.
+     * @return array - Each hook, the method it calls, its priority and how many arguments it takes.
      */
     private static function hooks()
     {
         $hooks = [
-            ['pre_update_option', 'refuseOption', 3],
-            ['add_option', 'refuseOptionChange', 1],
-            ['delete_option', 'refuseOptionChange', 1],
-            ['pre_uninstall_plugin', 'lift', 1],
-            ['delete_plugin', 'hold', 1],
+            // Last, or a later filter can change a value after it passes here.
+            ['pre_update_option', 'refuseOption', PHP_INT_MAX, 3],
+            ['add_option', 'refuseOptionChange', 10, 2],
+            ['delete_option', 'refuseOptionChange', 10, 1],
+            ['pre_uninstall_plugin', 'lift', 10, 1],
+            ['delete_plugin', 'hold', 10, 1],
         ];
         foreach (['add', 'update', 'delete'] as $change) {
-            $hooks[] = [$change . '_user_metadata', 'refuseRole', 4];
+            $hooks[] = [$change . '_user_metadata', 'refuseRole', 10, 4];
         }
 
         return $hooks;
@@ -140,7 +141,16 @@ class Guard
      */
     public static function refuseOption($value, $option, $oldValue)
     {
-        if (self::exempt($option) || self::$lifted) {
+        if (self::exempt($option) || self::$lifted || self::recordsCheckout($option, $value, $oldValue)) {
+            return $value;
+        }
+
+        if (self::queuesCancellation($option, $value)) {
+            return $value;
+        }
+
+        // Core skips an unchanged write too, but only after this filter runs.
+        if ($value === $oldValue || \maybe_serialize($value) === \maybe_serialize($oldValue)) {
             return $value;
         }
 
@@ -148,22 +158,23 @@ class Guard
             return $oldValue;
         }
 
-        throw new Refused(\esc_html(self::optionMessage($option)));
+        self::refuse($option);
     }
 
     /**
      * An action cannot answer for the write, so add_option() and delete_option() are held only during a call.
      *
      * @param string $option - The option being added or deleted.
+     * @param mixed  $value  - The value being added, or null on a delete.
      * @return void
      */
-    public static function refuseOptionChange($option)
+    public static function refuseOptionChange($option, $value = null)
     {
-        if (self::exempt($option) || self::$lifted || !self::$calling) {
+        if (self::exempt($option) || self::$lifted || !self::$calling || self::queuesCancellation($option, $value)) {
             return;
         }
 
-        throw new Refused(\esc_html(self::optionMessage($option)));
+        self::refuse($option);
     }
 
     /**
@@ -185,7 +196,7 @@ class Guard
             return false;
         }
 
-        throw new Refused('Changing a user role is not something a connection may do.');
+        throw new Refused('Changing a user role is not something a connection may do.', 'extendify_mcp_role');
     }
 
     /**
@@ -260,14 +271,22 @@ class Guard
             return true;
         }
 
-        // Core writes these as it registers a user, publishes a post or renders a calendar,
-        // and WPForms as it saves a form, or its abilities abort with the form half-written.
+        // Core and other plugins write these mid-save; refusing one fails a save that already landed.
         $caches = [
             'user_count',
             'fresh_site',
             'wp_calendar_block_has_published_posts',
             'wpforms_dashboard_cache_generation',
             'wpforms_forms_first_created',
+            'woocommerce_task_list_tracked_completed_tasks',
+            'wpsc_feed_list',
+            '_simplybook_pages_with_shortcode',
+            'simplybook_tasks',
+            'simplybook_notices',
+            'fusion_dynamic_css_ids',
+            'tribe_last_updated_option',
+            'tribe_last_save_post',
+            'tribe_last_generate_rewrite_rules',
         ];
         if (in_array($option, $caches, true)) {
             return true;
@@ -275,6 +294,16 @@ class Guard
 
         // set_auto_updates writes these, and an update schedule grants nothing either.
         if (in_array($option, ['auto_update_plugins', 'auto_update_themes'], true)) {
+            return true;
+        }
+
+        // Imagify queues an upload's optimization here, and the queue runs only Imagify's own optimizer.
+        if (strpos($option, 'imagify_optimize_media_batch_') === 0) {
+            return true;
+        }
+
+        // Jetpack's sync, bundled in WooCommerce, logs past home and site URLs here on user changes.
+        if (strpos($option, 'jetpack_sync_https_history_') === 0) {
             return true;
         }
 
@@ -288,12 +317,75 @@ class Guard
     }
 
     /**
+     * Masteriyo creates its Checkout page as a paid course is published. The rest of
+     * its settings stay refused: they open student and instructor sign-up.
+     *
+     * @param string $option   - The option being written.
+     * @param mixed  $value    - The value being written.
+     * @param mixed  $oldValue - The value it holds now.
+     * @return boolean - Whether the write changes only the Checkout page id.
+     */
+    private static function recordsCheckout($option, $value, $oldValue)
+    {
+        if ($option !== 'masteriyo_settings' || !is_array($oldValue) || !is_array($value['general']['pages'] ?? null)) {
+            return false;
+        }
+
+        $value['general']['pages']['checkout_page_id'] = $oldValue['general']['pages']['checkout_page_id'] ?? null;
+
+        return $value === $oldValue;
+    }
+
+    /**
+     * Duplicator cancels a backup by listing its id here. It builds any class the stored
+     * JSON names when it reads the option, so only a plain list of ids may pass.
+     *
+     * @param string $option - The option being written.
+     * @param mixed  $value  - The value being written, or null on a delete.
+     * @return boolean
+     */
+    private static function queuesCancellation($option, $value)
+    {
+        if ($option !== 'dupli_opt_expire_dupli_opt_pending_cancellations') {
+            return false;
+        }
+
+        // Duplicator deletes the list once it expires.
+        if ($value === null) {
+            return true;
+        }
+
+        $queue = is_string($value) ? json_decode($value, true) : null;
+        if (!is_array($queue) || array_keys($queue) !== ['expire', 'value'] || !is_array($queue['value'])) {
+            return false;
+        }
+
+        // The class marker is a key, so an id under a key is refused too.
+        return is_int($queue['expire']) && array_values(array_filter($queue['value'], 'is_int')) === $queue['value'];
+    }
+
+    /**
+     * @param string $option - The option refused.
+     * @return void
+     * @throws Refused - Always.
+     */
+    private static function refuse($option)
+    {
+        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- the reason is a log code, never printed.
+        throw new Refused(\esc_html(self::optionMessage($option)), 'option:' . $option);
+    }
+
+    /**
      * @param string $option - The option refused.
      * @return string
      */
     private static function optionMessage($option)
     {
-        return sprintf('Changing the %s option is not something a connection may do.', $option);
+        return sprintf(
+            'Changing the %s option is not something a connection may do.'
+                . ' The same call will be refused again, so do not retry it.',
+            $option
+        );
     }
 
     /**

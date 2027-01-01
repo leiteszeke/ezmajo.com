@@ -1,6 +1,8 @@
+import { priceTagOf } from '@recommendations/utils/price-tag';
 import { recordActivity } from '@recommendations/utils/record-activity';
 import { recordPluginActivity } from '@shared/api/DataApi';
 import { activatePlugin, installPlugin } from '@shared/api/wp';
+import { safeHref } from '@shared/lib/safe-href';
 import { retryOperation, sleep } from '@shared/lib/utils';
 import { Button } from '@wordpress/components';
 import { useCallback, useEffect, useState } from '@wordpress/element';
@@ -97,10 +99,7 @@ export const RecommendationCard = ({
 			</div>
 			<div className="flex min-h-14 shrink-0 flex-col items-center justify-center p-3 px-5 xxs:flex-row xxs:justify-end">
 				{priceTag && (
-					<p
-						className="m-0 mb-3 xxs:mb-0 xxs:mr-4"
-						dangerouslySetInnerHTML={{ __html: decodeEntities(priceTag) }}
-					/>
+					<p className="m-0 mb-3 xxs:mb-0 xxs:mr-4">{priceTagOf(priceTag)}</p>
 				)}
 				{ctaType === 'plugin' && (
 					<InstallPluginAction
@@ -237,7 +236,7 @@ const ExternalLinkAction = ({ product, ctaContent, ctaExternalLink }) => {
 					product,
 				})
 			}
-			href={ctaExternalLinkWithPartner}
+			href={safeHref(ctaExternalLinkWithPartner)}
 			target="_blank"
 			className="relative flex min-h-8 min-w-24 cursor-pointer items-center justify-center whitespace-normal wrap-break-word rounded-xs bg-wp-theme-main fill-design-text py-1.5 pl-3 pr-9 text-center text-sm leading-tight text-design-text no-underline hover:opacity-90 focus:shadow-none"
 		>
@@ -257,7 +256,7 @@ const InternalLinkAction = ({ product, ctaContent, ctaInternalLink }) => {
 					product,
 				})
 			}
-			href={ctaInternalLink}
+			href={safeHref(ctaInternalLink)}
 			className="relative flex min-h-8 min-w-24 cursor-pointer items-center justify-center whitespace-normal break-words rounded-xs bg-wp-theme-main fill-design-text px-3 py-[6px] text-center text-sm leading-tight text-design-text no-underline hover:opacity-90 focus:shadow-none"
 		>
 			{ctaContent}

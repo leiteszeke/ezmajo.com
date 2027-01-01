@@ -72,6 +72,8 @@ export default {
 		{
 			title: __('Site Assistant', 'extendify-local'),
 			text: __('Access the Site Assistant at any time.', 'extendify-local'),
+			showOnlyIf: () =>
+				document.getElementById('toplevel_page_extendify-assist'),
 			attachTo: {
 				element: '#toplevel_page_extendify-assist',
 				offset: {

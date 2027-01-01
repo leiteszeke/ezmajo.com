@@ -56,3 +56,5 @@ const ICONS = {
 
 // An unbundled name renders nothing rather than a broken glyph.
 export const iconFor = (name) => ICONS[name] ?? null;
+
+export const ICON_NAMES = Object.keys(ICONS);

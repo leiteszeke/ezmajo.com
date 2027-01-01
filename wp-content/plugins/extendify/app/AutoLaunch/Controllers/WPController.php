@@ -9,11 +9,14 @@ namespace Extendify\AutoLaunch\Controllers;
 defined('ABSPATH') || die('No direct access.');
 
 use Extendify\Agent\Controllers\ChatHistoryController;
+use Extendify\AutoLaunch\Services\StoreDefaults;
 use Extendify\PartnerData;
 use Extendify\Shared\DataProvider\ResourceData;
 use Extendify\Shared\Services\AutoUpdate\AutoUpdate;
 use Extendify\Shared\Services\LaunchUpdate\LaunchUpdater;
+use Extendify\Shared\Services\OnboardingOptions;
 use Extendify\Shared\Services\Sanitizer;
+use Extendify\Shared\Services\WeglotProject;
 use Extendify\SiteVisibility;
 
 /**
@@ -30,8 +33,11 @@ class WPController
      */
     public static function updateOption($request)
     {
-        // TODO: Move unprefixed updates to the server, or create an allowlist.
         $params = $request->get_json_params();
+        if (!OnboardingOptions::allowed($params['option'] ?? null)) {
+            return OnboardingOptions::refusal();
+        }
+
         \update_option($params['option'], Sanitizer::sanitizeUnknown($params['value']));
 
         return new \WP_REST_Response('ok');
@@ -64,6 +70,10 @@ class WPController
      */
     public static function getOption($request)
     {
+        if (!OnboardingOptions::allowed($request->get_param('option'))) {
+            return OnboardingOptions::refusal();
+        }
+
         $value = \get_option($request->get_param('option'), null);
         return new \WP_REST_Response($value);
     }
@@ -76,6 +86,35 @@ class WPController
     public static function getActivePlugins()
     {
         return new \WP_REST_Response(array_values(\get_option('active_plugins', [])));
+    }
+
+    /**
+     * Get the archive URL of a post type, or null when it has none
+     *
+     * @param \WP_REST_Request $request - The request.
+     * @return \WP_REST_Response
+     */
+    public static function getPostTypeArchiveLink($request)
+    {
+        $link = \get_post_type_archive_link($request->get_param('postType'));
+        return new \WP_REST_Response($link ?: null);
+    }
+
+    /**
+     * Set the store's currency and country before the demo imports price products
+     *
+     * @return \WP_REST_Response
+     */
+    public static function setStoreDefaults()
+    {
+        return new \WP_REST_Response(['currency' => StoreDefaults::apply()]);
+    }
+
+    public static function connectWeglot(\WP_REST_Request $request)
+    {
+        $locale = $request->get_param('targetLocale');
+        $result = WeglotProject::connect(is_string($locale) && $locale ? $locale : null);
+        return new \WP_REST_Response(['connected' => !\is_wp_error($result)]);
     }
 
     /**

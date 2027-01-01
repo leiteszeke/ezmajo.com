@@ -163,6 +163,12 @@ export const pluginsActivation = {
 	imagify: {
 		createAccountCallback: createAccount,
 	},
+	weglot: {
+		createAccountCallback: createAccount,
+	},
+	'lovedbyai-seo-for-llms-and-ai-search': {
+		createAccountCallback: createAccount,
+	},
 	metricool: {
 		createAccountCallback: async ({
 			scriptData,

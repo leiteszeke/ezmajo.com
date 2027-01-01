@@ -16,7 +16,8 @@ export default {
 	type: 'html-text-button',
 	event: new CustomEvent('extendify-hc:open'),
 	dependencies: { plugins: [] },
-	show: () => !window.extSharedData?.showChat,
+	show: () =>
+		!window.extSharedData?.showChat && !window.extSharedData?.hideHelpCenter,
 	htmlBefore: () => (
 		<HelpCenterMarkup
 			className="border-gray-300 pointer-events-none relative hidden h-full min-h-56 w-full overflow-hidden rounded-t-lg border bg-gray-100 pt-5 lg:block"

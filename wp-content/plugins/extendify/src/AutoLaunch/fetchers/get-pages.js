@@ -5,6 +5,7 @@ import {
 	retryTwice,
 	setStatus,
 } from '@auto-launch/functions/helpers';
+import { withStoreFromPlugins } from '@auto-launch/functions/plugins';
 import { launchStrings } from '@auto-launch/strings';
 import { PATTERNS_HOST } from '@constants';
 import { reqDataBasics } from '@shared/lib/data';
@@ -35,7 +36,7 @@ export const handlePages = async ({
 
 	const body = JSON.stringify({
 		...reqDataBasics,
-		siteProfile,
+		siteProfile: withStoreFromPlugins(siteProfile, sitePlugins),
 		siteStyle,
 		// This route reads urls only; the keyed shape silently drops every image.
 		siteImages: { siteImages: siteImageUrls(siteImages) },

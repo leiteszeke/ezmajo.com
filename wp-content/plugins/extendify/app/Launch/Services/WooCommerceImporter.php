@@ -41,6 +41,7 @@ class WooCommerceImporter
                 'wpVersion' => get_bloginfo('version'),
                 'partnerId' => PartnerData::$id,
                 'devbuild' => constant('EXTENDIFY_DEVMODE'),
+                'currency' => function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : null,
             ]),
         ]);
         $data = [];

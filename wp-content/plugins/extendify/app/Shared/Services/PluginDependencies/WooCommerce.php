@@ -31,7 +31,7 @@ class WooCommerce
      */
     public static function create($code, $key, $newCode)
     {
-        if ($key !== 'simple' || !preg_match('/wp:woocommerce/m', $newCode)) {
+        if ($key !== 'simple' || !has_block('woocommerce/product-collection', $newCode)) {
             return $code;
         }
 

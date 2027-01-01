@@ -4,6 +4,9 @@ namespace Extendify\Shared\Services\PluginsActivation;
 
 defined('ABSPATH') || die('No direct access.');
 
+use SimplyBook\Bootstrap\App;
+use SimplyBook\Features\Onboarding\OnboardingService;
+
 class SimplyBook extends PluginActivation
 {
     // Plugin requires PHP 7.0; constant visibility modifiers are PHP 7.1+.
@@ -86,7 +89,13 @@ class SimplyBook extends PluginActivation
         }
 
         \delete_transient(self::AWAITING_CALLBACK);
-        static::dispatchOnboarding('finish_onboarding');
+
+        // Their callback has no logged-in user, so their REST route answers Forbidden.
+        try {
+            App::getInstance()->get(OnboardingService::class)->setOnboardingCompleted();
+        } catch (\Throwable $e) {
+            // Throwing here would turn their successful callback into an error.
+        }
     }
 
     protected static function dispatchOnboarding(string $action, array $body = []): \WP_REST_Response

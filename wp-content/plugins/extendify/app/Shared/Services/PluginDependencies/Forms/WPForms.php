@@ -34,7 +34,7 @@ class WPForms
     public static function create($code, $template, $newCode)
     {
         // Currently we only support the simple template.
-        if ($template !== 'simple' || !preg_match('/wp:wpforms/m', $newCode)) {
+        if ($template !== 'simple' || !has_block('wpforms/form-selector', $newCode)) {
             return $code;
         }
 
@@ -81,10 +81,9 @@ class WPForms
             return false;
         }
 
-        // Get all the forms, which is an array of WP_Post objects.
+        // WPForms answers false, not an empty array, until the site has a form.
         $forms = \wpforms()->get('form')->get();
-        // If we already made the same form, return the ID.
-        foreach ($forms as $post) {
+        foreach (is_array($forms) ? $forms : [] as $post) {
             $postMeta = get_post_meta($post->ID, 'extendify_form_type', true);
 
             if ($postMeta === $template) {

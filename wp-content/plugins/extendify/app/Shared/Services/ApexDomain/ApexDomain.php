@@ -26,7 +26,7 @@ class ApexDomain
     {
         $homeUrl = \wp_parse_url(\get_home_url(), PHP_URL_HOST);
 
-        if (get_transient('extendify_apex_domain') && get_transient('extendify_site_url') === $homeUrl) {
+        if (get_transient('extendify_apex_domain') && get_transient('extendify_home_url') === $homeUrl) {
             return get_transient('extendify_apex_domain');
         }
 

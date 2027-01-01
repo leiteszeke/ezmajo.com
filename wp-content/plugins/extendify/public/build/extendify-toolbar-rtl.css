@@ -250,6 +250,52 @@ html.extendify-quick-edit-on #extendify-toolbar .ext-tb-toggle-thumb {
 	}
 }
 
+/* no-prefix */
+#extendify-toolbar .ext-tb-wp-logo {
+	display: none;
+}
+
+/* Themes expect the admin bar to scroll away here; pinned, it covers sticky headers. */
+@media screen and (max-width: 600px) {
+	/* Absolute and too wide, the bar would drag the page sideways. */
+	/* no-prefix */
+	#extendify-toolbar {
+		position: absolute;
+		overflow-x: clip;
+	}
+
+	/* no-prefix */
+	#extendify-toolbar .ext-tb-edit,
+	#extendify-toolbar .ext-tb-admin-link {
+		justify-content: center;
+		width: 46px;
+		padding: 0;
+	}
+
+	/* no-prefix */
+	#extendify-toolbar .ext-tb-edit .ext-tb-label,
+	#extendify-toolbar .ext-tb-admin-link .ext-tb-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+	}
+
+	/* no-prefix */
+	#extendify-toolbar .ext-tb-edit .ext-tb-external,
+	#extendify-toolbar .ext-tb-admin-link .ext-tb-external {
+		display: none;
+	}
+
+	/* no-prefix */
+	#extendify-toolbar .ext-tb-wp-logo {
+		display: block;
+	}
+}
+
 /* Reduced motion (a11y M7): zero the toolbar's reframe slide, the AI-agent
    button's collapse, and the Quick Edit toggle's pill + thumb transitions.
    `!important` so it wins over the environment's global `prefers-reduced-motion`

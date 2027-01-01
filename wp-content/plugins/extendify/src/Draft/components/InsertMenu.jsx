@@ -1,4 +1,5 @@
 import { useContentHighlight } from '@draft/hooks/useContentHighlight';
+import { withoutComments } from '@draft/lib/without-comments';
 import { store as blockEditorStore } from '@wordpress/block-editor';
 import { createBlock, pasteHandler } from '@wordpress/blocks';
 import {
@@ -64,7 +65,7 @@ export const InsertMenu = ({
 	};
 
 	const plainTextToBlocks = (plainText) => {
-		const blocks = pasteHandler({ plainText: plainText });
+		const blocks = pasteHandler({ plainText: withoutComments(plainText) });
 		if (!Array.isArray(blocks)) {
 			return [createBlock('core/paragraph', { content: blocks })];
 		}

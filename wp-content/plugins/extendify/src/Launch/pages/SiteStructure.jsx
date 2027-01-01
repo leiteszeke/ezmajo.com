@@ -62,7 +62,7 @@ export const SiteStructure = () => {
 		[siteStructure, setSiteStructure],
 	);
 	const buttonsOrdered =
-		firstButton === 'multi-page' ? buttons.toReversed() : buttons;
+		firstButton === 'multi-page' ? [...buttons].reverse() : buttons;
 
 	return (
 		<PageLayout>

@@ -39,12 +39,13 @@ class DomainsSuggestionController
         // Get the data directly from the database.
         $partnerData = \get_option('extendify_partner_data_v2', []);
 
-        // Return early if neither of the banners are enabled.
         if (
             !($partnerData['showDomainBanner'] ?? false)
             && !($partnerData['showDomainTask'] ?? false)
             && !($partnerData['showSecondaryDomainBanner'] ?? false)
             && !($partnerData['showSecondaryDomainTask'] ?? false)
+            && !($partnerData['showPrimaryDomainRecommendationAgentTask'] ?? false)
+            && !($partnerData['showSecondaryDomainRecommendationAgentTask'] ?? false)
         ) {
             return new \WP_REST_Response([]);
         }
@@ -138,6 +139,19 @@ class DomainsSuggestionController
             // in php 8.0 we can use str_contains.
             return strpos(strtolower($siteTitle), strtolower($item)) !== false;
         }));
+    }
+
+    /**
+     * Fetch the suggestions and store them as the site's domain list.
+     *
+     * @return array
+     */
+    public static function refreshCache()
+    {
+        $domains = Sanitizer::sanitizeArray(self::fetchDomainSuggestions()->get_data());
+        // An empty list expires so a site that gets a profile later, or an API that recovers, is asked again.
+        \set_transient('extendify_domains', $domains, empty($domains) ? (12 * HOUR_IN_SECONDS) : 0);
+        return $domains;
     }
 
     /**

@@ -1,5 +1,6 @@
 import { recordPluginActivity } from '@shared/api/DataApi';
 import { activatePlugin, installPlugin } from '@shared/api/wp';
+import { safeHref } from '@shared/lib/safe-href';
 import { useActivityStore } from '@shared/state/activity';
 import { Button } from '@wordpress/components';
 import { useEffect, useState } from '@wordpress/element';
@@ -20,9 +21,11 @@ const LinkCard = ({ recommendation }) => {
 
 	return (
 		<a
-			href={recommendation[linkType]?.replace(
-				'{APEXDOMAIN}',
-				window.extSharedData?.apexDomain ?? '',
+			href={safeHref(
+				recommendation[linkType]?.replace(
+					'{APEXDOMAIN}',
+					window.extSharedData?.apexDomain ?? '',
+				),
 			)}
 			onClick={() => incrementActivity(`recommendations-${slug}`)}
 			target="_blank"

@@ -79,6 +79,12 @@ class RegistrationEndpoint
 
         $name = is_string($sent['client_name'] ?? null) ? $sent['client_name'] : '';
         $client = Clients::register($name, $uris);
+        if (!$client) {
+            return self::answer(503, [
+                'error' => 'temporarily_unavailable',
+                'error_description' => 'This site is holding as many registered clients as it can.',
+            ]);
+        }
 
         return self::answer(201, [
             'client_id' => $client['id'],

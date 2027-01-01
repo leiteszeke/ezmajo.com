@@ -154,10 +154,8 @@ export const useDescriptionForm = () => {
 	return {
 		showTitle,
 		title,
-		onTitleChange: (value) => {
-			setTitle(value);
-			setData('title', value);
-		},
+		// A leftover `go` builds as soon as the store holds a title.
+		onTitleChange: setTitle,
 		description: input,
 		onDescriptionChange: setInput,
 		descriptionRef: textareaRef,

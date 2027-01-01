@@ -1,18 +1,32 @@
 import { sectionSlug, updatePage } from '@auto-launch/functions/pages';
-import { alreadyActive } from '@auto-launch/functions/plugins';
-import { getOption, getPageById } from '@auto-launch/functions/wp';
 import { AI_HOST } from '@constants';
 import { reqDataBasics } from '@shared/lib/data';
 import { getBlockContent, parse } from '@wordpress/blocks';
+import { escapeAttribute } from '@wordpress/escape-html';
 
 const { homeUrl } = window.extSharedData;
 const buttonRegex = /href="(#extendify-[\w-]+)"/gi;
 const pagesWithButtons = (p) => p?.content?.raw?.match(buttonRegex);
 
+// The link comes from a URL param or the model, and a javascript: one would run for every visitor.
+export const ctaLink = (link) => {
+	if (typeof link !== 'string' || !link) return '#';
+	if (link.startsWith('#')) return escapeAttribute(link);
+	try {
+		const url = new URL(link);
+		return ['http:', 'https:'].includes(url.protocol)
+			? escapeAttribute(url.href)
+			: '#';
+	} catch {
+		return '#';
+	}
+};
+
 export const updateButtonLinks = async (
 	wpPages,
 	pluginPages,
 	headerCode = '',
+	extrasPartContent = null,
 ) => {
 	// Fetch active plugins after installing plugins
 	const contactPageSlug = wpPages.find(({ originalSlug }) =>
@@ -37,6 +51,9 @@ export const updateButtonLinks = async (
 
 	if (headerCode?.match(buttonRegex)) {
 		patternsToProcess.push(headerCode);
+	}
+	if (extrasPartContent?.match(buttonRegex)) {
+		patternsToProcess.push(extrasPartContent);
 	}
 
 	// Collect the page slugs to share with the server
@@ -102,13 +119,18 @@ export const updateButtonLinks = async (
 		.filter((r) => r.status === 'fulfilled')
 		.map((r) => r.value);
 
-	const updatedHeaderCode = linkKeys
-		? headerCode.replace(new RegExp(linkKeys, 'g'), (match) => {
-				const link = suggestedLinks[match.replace(/"/g, '')];
-				if (link === '/') return `"${homeUrl}/${contactPageSlug ?? ''}"`;
-				return `"${homeUrl}/${link.replace(/^\//, '')}"`;
-			})
-		: headerCode.replace(new RegExp(buttonRegex, 'g'), 'href="#"');
+	const rewriteButtonHref = (code) =>
+		linkKeys
+			? code.replace(new RegExp(linkKeys, 'g'), (match) => {
+					const link = suggestedLinks[match.replace(/"/g, '')];
+					if (link === '/') return `"${homeUrl}/${contactPageSlug ?? ''}"`;
+					return `"${homeUrl}/${link.replace(/^\//, '')}"`;
+				})
+			: code.replace(new RegExp(buttonRegex, 'g'), 'href="#"');
+
+	const updatedHeaderCode = rewriteButtonHref(headerCode);
+	const updatedExtrasPartContent =
+		extrasPartContent != null ? rewriteButtonHref(extrasPartContent) : null;
 
 	const updatedPages = wpPages
 		// Add the new pages into the wpPages array
@@ -119,7 +141,11 @@ export const updateButtonLinks = async (
 			return { ...p, originalSlug };
 		});
 
-	return { wpPages: updatedPages, headerCode: updatedHeaderCode };
+	return {
+		wpPages: updatedPages,
+		headerCode: updatedHeaderCode,
+		extrasPartContent: updatedExtrasPartContent,
+	};
 };
 
 export const updateSinglePageLinksToSections = async (
@@ -127,10 +153,15 @@ export const updateSinglePageLinksToSections = async (
 	pages,
 	options,
 	headerCode = '',
+	extrasPartContent = null,
 ) => {
 	let homePageContent = wpPages?.[0]?.content?.raw;
-	if (!homePageContent) return { wpPages, headerCode };
-	const { objective, activePlugins, landingPageCTALink } = options;
+	if (!homePageContent) return { wpPages, headerCode, extrasPartContent };
+	const { objective, pluginPageSlugs, landingPageCTALink } = options;
+	const rewriteHref = (code, replacement) =>
+		code != null
+			? code.replaceAll(/href="(#extendify-[\w|-]+)"/gi, replacement)
+			: code;
 
 	/**
 	 * Special case handling for landing page sites.
@@ -140,15 +171,13 @@ export const updateSinglePageLinksToSections = async (
 	 * This function updates the home page content and returns the updated pages array.
 	 */
 	if (objective === 'landing-page') {
-		const ctaHref =
-			landingPageCTALink && typeof landingPageCTALink === 'string'
-				? landingPageCTALink
-				: '#';
+		// A function, so a `$&` in the link isn't read as a replacement pattern.
+		const ctaHref = () => `href="${ctaLink(landingPageCTALink)}"`;
 		wpPages[0] = updatePage({
 			id: wpPages[0].id,
 			content: homePageContent.replaceAll(
 				/href="(#extendify-[\w|-]+)"/gi,
-				`href="${ctaHref}"`,
+				ctaHref,
 			),
 		});
 
@@ -156,8 +185,9 @@ export const updateSinglePageLinksToSections = async (
 			wpPages,
 			headerCode: headerCode.replaceAll(
 				/href="(#extendify-[\w|-]+)"/gi,
-				`href="${ctaHref}"`,
+				ctaHref,
 			),
+			extrasPartContent: rewriteHref(extrasPartContent, ctaHref),
 		};
 	}
 
@@ -173,24 +203,7 @@ export const updateSinglePageLinksToSections = async (
 			?.map((page) => page.slug)
 			?.filter(Boolean) ?? [];
 
-	// get the active plugins
-	const pluginPages = [];
-
-	// check if woocommerce is active, if so we add it to the list of pages
-	if (alreadyActive(activePlugins, 'woocommerce')) {
-		const page = await getPageById(
-			await getOption('woocommerce_shop_page_id'),
-		).catch(() => null);
-
-		page?.slug && pluginPages.push(page.slug);
-	}
-
-	// check if events calendar is active, if so we add it to the list of pages
-	if (alreadyActive(activePlugins, 'the-events-calendar')) {
-		pluginPages.push('events');
-	}
-
-	const allAvailablePages = (sectionSlugs ?? []).concat(pluginPages);
+	const allAvailablePages = (sectionSlugs ?? []).concat(pluginPageSlugs);
 	if (!allAvailablePages.length) {
 		wpPages[0] = updatePage({
 			id: wpPages[0].id,
@@ -205,30 +218,38 @@ export const updateSinglePageLinksToSections = async (
 				/href="(#extendify-[\w|-]+)"/gi,
 				'href="#"',
 			),
+			extrasPartContent: rewriteHref(extrasPartContent, 'href="#"'),
 		};
 	}
 
 	// get the suggested links from the AI and send both the patterns and the plugin pages.
 	const { suggestedLinks } =
 		(await getLinkSuggestions({
-			pageContent: headerCode
-				? `${homePageContent}\n${headerCode}`
-				: homePageContent,
+			pageContent: [homePageContent, headerCode, extrasPartContent]
+				.filter(Boolean)
+				.join('\n'),
 			availablePages: allAvailablePages,
 		})) || {};
 
 	// replace the links
 	let updatedHeaderCode = headerCode;
+	let updatedExtrasPartContent = extrasPartContent;
 	homePageContent = Object.keys(suggestedLinks ?? {}).reduce((content, key) => {
 		const slug = suggestedLinks[key];
 
 		if (!slug) return content;
 
-		const newLink = pluginPages.concat(createdPages).includes(slug)
+		const newLink = pluginPageSlugs.concat(createdPages).includes(slug)
 			? `"${homeUrl}/${slug}"`
 			: `"${homeUrl}/#${slug}"`;
 
 		updatedHeaderCode = updatedHeaderCode.replaceAll(`"${key}"`, newLink);
+		if (updatedExtrasPartContent != null) {
+			updatedExtrasPartContent = updatedExtrasPartContent.replaceAll(
+				`"${key}"`,
+				newLink,
+			);
+		}
 		return content.replaceAll(`"${key}"`, newLink);
 	}, homePageContent);
 
@@ -238,7 +259,11 @@ export const updateSinglePageLinksToSections = async (
 		content: homePageContent,
 	});
 
-	return { wpPages, headerCode: updatedHeaderCode };
+	return {
+		wpPages,
+		headerCode: updatedHeaderCode,
+		extrasPartContent: updatedExtrasPartContent,
+	};
 };
 
 const getLinkSuggestions = async ({ pageContent, availablePages }) => {

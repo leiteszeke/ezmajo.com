@@ -11,6 +11,7 @@ defined('ABSPATH') || die('No direct access.');
 use Extendify\Assist\Controllers\DomainsSuggestionController;
 use Extendify\Assist\Controllers\RecommendationsController;
 use Extendify\HelpCenter\Controllers\SupportArticlesController;
+use Extendify\Shared\Services\Cron;
 use Extendify\Shared\Services\Sanitizer;
 
 /**
@@ -83,7 +84,7 @@ class ResourceData
             }
 
             wp_schedule_single_event(time(), 'extendify_update_domains_cache');
-            spawn_cron();
+            Cron::spawn();
         });
 
         \add_action('extendify_update_domains_cache', function () {
@@ -91,8 +92,7 @@ class ResourceData
                 return;
             }
 
-            $data = DomainsSuggestionController::fetchDomainSuggestions()->get_data();
-            set_transient('extendify_domains', Sanitizer::sanitizeArray($data));
+            DomainsSuggestionController::refreshCache();
         });
     }
 
@@ -112,9 +112,9 @@ class ResourceData
         }
 
         $domains = get_transient('extendify_domains');
-        if (empty($domains)) {
+        if ($domains === false && !wp_next_scheduled('extendify_update_domains_cache')) {
             wp_schedule_single_event(time(), 'extendify_update_domains_cache');
-            spawn_cron();
+            Cron::spawn();
         }
 
         return [

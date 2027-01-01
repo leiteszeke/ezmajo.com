@@ -53,7 +53,11 @@ class LaunchUpdater
 
             $errors = [];
 
-            if (self::pendingThemeVersion() !== null) {
+            // Core's upgraders check no capability, so a sub-site admin or a locked host would get code.
+            $themePending = self::pendingThemeVersion() !== null;
+            if ($themePending && !\current_user_can('update_themes')) {
+                $errors[] = 'theme: not allowed to update themes';
+            } elseif ($themePending) {
                 $error = self::upgradeTheme();
                 if ($error !== null) {
                     $errors[] = 'theme: ' . $error;
@@ -61,7 +65,9 @@ class LaunchUpdater
             }
 
             $pluginTarget = self::isWpOrgBuild() ? null : self::pendingPluginVersion();
-            if ($pluginTarget !== null) {
+            if ($pluginTarget !== null && !\current_user_can('update_plugins')) {
+                $errors[] = 'plugin: not allowed to update plugins';
+            } elseif ($pluginTarget !== null) {
                 $error = self::upgradePlugin($pluginTarget);
                 if ($error !== null) {
                     $errors[] = 'plugin: ' . $error;

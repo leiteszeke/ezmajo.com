@@ -75,7 +75,7 @@ export const pickNextCard = ({
 		})
 		.filter(({ score }) => score > 0)
 		// Equal scores rotate: the card shown longest ago goes first.
-		.toSorted(
+		.sort(
 			(a, b) => b.score - a.score || a.shownAt - b.shownAt || a.order - b.order,
 		);
 	return best ?? null;

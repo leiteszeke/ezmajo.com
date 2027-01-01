@@ -26,10 +26,19 @@ class Handlers
 
     const FEATURE_REQUEST_GAP = 60;
 
+    const PLUGINS_CHANGED = 'Call list_tools for the tools and plugin abilities this site offers you now.';
+
     /**
      * An unlisted field reaching the route would change more than the tool says it does.
      */
     const POST_FIELDS = ['title', 'status', 'excerpt', 'slug', 'date', 'meta'];
+
+    /**
+     * No status, so it stays a draft; no slug, since core warns on a draft given one.
+     */
+    const CREATE_FIELDS = ['title', 'content', 'excerpt'];
+
+    const DETAIL_FIELDS = ['featured_media', 'author', 'parent', 'comment_status', 'template'];
 
     /**
      * Core renders these into the post itself, and this tool never changes a post's body.
@@ -114,8 +123,43 @@ class Handlers
             'parent' => (int) ($item['parent'] ?? 0),
             'featured_media' => (int) ($item['featured_media'] ?? 0),
             'excerpt' => self::raw($item['excerpt'] ?? ''),
-            'content' => self::raw($item['content'] ?? ''),
+            // ChatGPT hands the model {} when a field named content carries a page's HTML.
+            'body' => self::raw($item['content'] ?? ''),
+            'revisions' => \wp_revisions_enabled(\get_post((int) $arguments['id'])),
         ]);
+    }
+
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array|\WP_Error
+     */
+    public static function createPost(array $arguments)
+    {
+        self::leaveToPlugin([$arguments['type']], $arguments['type']);
+        $body = array_intersect_key($arguments, array_flip(array_merge(self::CREATE_FIELDS, self::DETAIL_FIELDS)));
+        $response = self::request('POST', self::typeRoute($arguments['type']), ['status' => 'draft'] + $body);
+        if (\is_wp_error($response)) {
+            return $response;
+        }
+
+        $created = self::shapePost((array) $response->get_data());
+
+        return array_merge($created, ['edit_link' => (string) \get_edit_post_link($created['id'], 'raw')]);
+    }
+
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array|\WP_Error
+     */
+    public static function updatePostContent(array $arguments)
+    {
+        self::leaveToPlugin([$arguments['type']], $arguments['type']);
+        $id = (int) $arguments['id'];
+        self::keepRevision($id);
+        $route = self::typeRoute($arguments['type']) . '/' . $id;
+        $response = self::request('POST', $route, ['content' => (string) $arguments['content']]);
+
+        return \is_wp_error($response) ? $response : self::shapePost((array) $response->get_data());
     }
 
     /**
@@ -129,7 +173,7 @@ class Handlers
         foreach ((array) $arguments['items'] as $item) {
             $item = (array) $item;
             $id = (int) ($item['id'] ?? 0);
-            $body = array_intersect_key($item, array_flip(self::POST_FIELDS));
+            $body = array_intersect_key($item, array_flip(array_merge(self::POST_FIELDS, self::DETAIL_FIELDS)));
             if (!$body) {
                 $failed[] = ['id' => $id, 'error' => 'No field to change was given for this post.'];
                 continue;
@@ -162,10 +206,18 @@ class Handlers
                 unset($body['status']);
             }
 
-            $response = $body ? self::request('POST', $route, $body) : null;
-            if ($trashing && !\is_wp_error($response)) {
-                $response = self::request('DELETE', $route);
-            }
+            $response = self::contained(function () use ($id, $route, $body, $trashing) {
+                if (array_intersect_key($body, array_flip(['title', 'excerpt']))) {
+                    self::keepRevision($id);
+                }
+
+                $response = $body ? self::request('POST', $route, $body) : null;
+                if ($trashing && !\is_wp_error($response)) {
+                    $response = self::request('DELETE', $route);
+                }
+
+                return $response;
+            });
 
             if (\is_wp_error($response)) {
                 $failed[] = ['id' => $id, 'error' => $response->get_error_message()];
@@ -198,8 +250,8 @@ class Handlers
                 'id' => (int) ($item['id'] ?? 0),
                 'title' => self::title($item['title'] ?? ''),
                 'url' => (string) ($item['url'] ?? ''),
-                'type' => (string) ($item['type'] ?? ''),
-                'subtype' => (string) ($item['subtype'] ?? ''),
+                // Core's type is always post here, which get_post answers with Invalid post ID.
+                'type' => (string) ($item['subtype'] ?? ''),
             ];
         });
     }
@@ -234,7 +286,9 @@ class Handlers
         $changed = [];
         $failed = [];
         foreach (array_unique(array_map('intval', (array) $arguments['ids'])) as $id) {
-            $response = self::request('POST', 'wp/v2/comments/' . $id, ['status' => $status]);
+            $response = self::contained(function () use ($id, $status) {
+                return self::request('POST', 'wp/v2/comments/' . $id, ['status' => $status]);
+            });
             if (\is_wp_error($response)) {
                 $failed[] = ['id' => $id, 'error' => $response->get_error_message()];
                 continue;
@@ -309,6 +363,68 @@ class Handlers
         return \is_wp_error($response)
             ? $response
             : self::shapeTerm((array) $response->get_data(), $taxonomy);
+    }
+
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array|\WP_Error
+     */
+    public static function updateTerm(array $arguments)
+    {
+        $taxonomy = (string) $arguments['taxonomy'];
+        self::leaveToPlugin((array) \get_taxonomy($taxonomy)->object_type, $taxonomy);
+        $body = array_intersect_key($arguments, array_flip(['name', 'slug', 'description', 'parent']));
+        $response = self::request('POST', self::taxonomyRoute($taxonomy) . '/' . (int) $arguments['id'], $body);
+
+        return \is_wp_error($response)
+            ? $response
+            : self::shapeTerm((array) $response->get_data(), $taxonomy);
+    }
+
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array|\WP_Error
+     */
+    public static function deleteTerms(array $arguments)
+    {
+        $taxonomy = (string) $arguments['taxonomy'];
+        self::leaveToPlugin((array) \get_taxonomy($taxonomy)->object_type, $taxonomy);
+        $route = self::taxonomyRoute($taxonomy);
+        $response = self::request('GET', $route, [
+            'include' => array_map('intval', (array) $arguments['ids']),
+            'per_page' => self::DELETE_BATCH,
+        ]);
+        if (\is_wp_error($response)) {
+            return $response;
+        }
+
+        $items = array_map(function ($item) use ($taxonomy) {
+            return self::shapeTerm((array) $item, $taxonomy);
+        }, (array) $response->get_data());
+        if (!empty($arguments['preview'])) {
+            return self::preview('delete_terms', $items, 'id');
+        }
+
+        $refused = self::unconfirmed('delete_terms', array_column($items, 'id'), $arguments);
+        if ($refused) {
+            return $refused;
+        }
+
+        $deleted = [];
+        $failed = [];
+        foreach ($items as $item) {
+            $response = self::contained(function () use ($route, $item) {
+                return self::request('DELETE', $route . '/' . $item['id'], ['force' => true]);
+            });
+            if (\is_wp_error($response)) {
+                $failed[] = ['id' => $item['id'], 'error' => $response->get_error_message()];
+                continue;
+            }
+
+            $deleted[] = $item['id'];
+        }
+
+        return ['deleted' => $deleted, 'failed' => $failed];
     }
 
     /**
@@ -475,7 +591,9 @@ class Handlers
                 continue;
             }
 
-            $response = self::request('POST', 'wp/v2/media/' . $id, ['alt_text' => $item['alt_text']]);
+            $response = self::contained(function () use ($id, $item) {
+                return self::request('POST', 'wp/v2/media/' . $id, ['alt_text' => $item['alt_text']]);
+            });
             if (\is_wp_error($response)) {
                 $skipped[] = ['id' => $id, 'reason' => $response->get_error_message()];
                 continue;
@@ -543,7 +661,14 @@ class Handlers
         $deleted = [];
         $failed = [];
         foreach ($items as $item) {
-            $response = self::request('DELETE', 'wp/v2/plugins/' . $item['slug']);
+            $response = self::contained(function () use ($item) {
+                try {
+                    return self::request('DELETE', 'wp/v2/plugins/' . $item['slug']);
+                } finally {
+                    // A crashed uninstall skips delete_plugin, the hook that would hold the Guard again.
+                    Guard::hold();
+                }
+            });
             if (\is_wp_error($response)) {
                 $failed[] = ['slug' => $item['slug'], 'error' => $response->get_error_message()];
                 continue;
@@ -569,13 +694,14 @@ class Handlers
         }
 
         $item = (array) $response->get_data();
-
-        return [
+        $installed = [
             'slug' => (string) ($item['plugin'] ?? $slug),
             'name' => self::title($item['name'] ?? ''),
             'version' => (string) ($item['version'] ?? ''),
             'status' => (string) ($item['status'] ?? ''),
         ];
+
+        return $installed + ($installed['status'] === 'active' ? ['note' => self::PLUGINS_CHANGED] : []);
     }
 
     /**
@@ -588,7 +714,9 @@ class Handlers
         $changed = [];
         $failed = [];
         foreach (array_unique(array_map('strval', (array) $arguments['plugins'])) as $slug) {
-            $response = self::unguarded('POST', 'wp/v2/plugins/' . $slug, ['status' => $status]);
+            $response = self::contained(function () use ($slug, $status) {
+                return self::unguarded('POST', 'wp/v2/plugins/' . $slug, ['status' => $status]);
+            });
             if (\is_wp_error($response)) {
                 $failed[] = ['slug' => $slug, 'error' => $response->get_error_message()];
                 continue;
@@ -597,7 +725,7 @@ class Handlers
             $changed[] = ['slug' => $slug, 'status' => (string) (((array) $response->get_data())['status'] ?? '')];
         }
 
-        return ['changed' => $changed, 'failed' => $failed];
+        return ['changed' => $changed, 'failed' => $failed] + ($changed ? ['note' => self::PLUGINS_CHANGED] : []);
     }
 
     /**
@@ -639,42 +767,36 @@ class Handlers
      */
     public static function listUsers(array $arguments)
     {
-        $registered = self::registeredBetween($arguments);
-        if ($registered) {
-            \add_filter('rest_user_query', $registered);
+        // Blocks a connection user without list_users from reading every account.
+        if (!\current_user_can('list_users')) {
+            return new \WP_Error('extendify_mcp_refused', 'This user may not list users.');
         }
 
-        try {
-            $response = self::request('GET', 'wp/v2/users', [
-                'context' => 'edit',
-                'roles' => $arguments['role'] ?? null,
-                'search' => $arguments['search'] ?? null,
-                'exclude' => isset($arguments['max_posts']) ? self::wroteMoreThan($arguments['max_posts']) : null,
-                'per_page' => $arguments['per_page'],
-                'page' => $arguments['page'],
-            ]);
-        } finally {
-            if ($registered) {
-                \remove_filter('rest_user_query', $registered);
+        $args = self::userFilters($arguments) + [
+            'number' => $arguments['per_page'],
+            'paged' => $arguments['page'],
+            'orderby' => 'display_name',
+            'order' => 'ASC',
+            'count_total' => true,
+        ];
+        if (($arguments['search'] ?? '') !== '') {
+            $args['search'] = '*' . $arguments['search'] . '*';
+            // Email stays out, or a search would confirm who holds an address.
+            $args['search_columns'] = ['user_login', 'user_nicename', 'display_name'];
+            if (is_numeric($arguments['search'])) {
+                // Core searches ids itself only when the columns are left unset.
+                $args['search_columns'][] = 'ID';
             }
         }
 
-        if (\is_wp_error($response)) {
-            return $response;
-        }
+        $query = new \WP_User_Query($args);
+        $total = (int) $query->get_total();
 
-        $counts = \count_many_users_posts(array_column((array) $response->get_data(), 'id'), Tools::types());
-
-        return self::listed($response, function (array $item) use ($counts) {
-            return [
-                'id' => (int) $item['id'],
-                'name' => (string) ($item['name'] ?? ''),
-                'username' => (string) ($item['username'] ?? ''),
-                'roles' => array_values((array) ($item['roles'] ?? [])),
-                'registered' => (string) ($item['registered_date'] ?? ''),
-                'post_count' => (int) ($counts[$item['id']] ?? 0),
-            ];
-        });
+        return [
+            'items' => self::shapeUsers($query->get_results()),
+            'total' => $total,
+            'pages' => (int) ceil($total / $arguments['per_page']),
+        ];
     }
 
     /**
@@ -726,6 +848,11 @@ class Handlers
      */
     public static function deleteUsers(array $arguments)
     {
+        // Blocks a connection user without list_users from reading every account through the preview.
+        if (!\current_user_can('list_users')) {
+            return new \WP_Error('extendify_mcp_refused', 'This user may not list users.');
+        }
+
         if (\is_multisite()) {
             return new \WP_Error('extendify_mcp_refused', 'Deleting users is not available on a multisite network.');
         }
@@ -736,16 +863,12 @@ class Handlers
         }
 
         $admins = self::adminRoles();
-        if (in_array($arguments['role'] ?? '', $admins, true)) {
+        if (array_intersect(self::roles($arguments), $admins)) {
             return new \WP_Error('extendify_mcp_refused', 'Administrators are never deleted by this tool.');
         }
 
         $query = new \WP_User_Query(self::deletable($arguments, $reassign, $admins));
-        $users = $query->get_results();
-        $counts = \count_many_users_posts(\wp_list_pluck($users, 'ID'), Tools::types());
-        $items = array_map(function (\WP_User $user) use ($counts) {
-            return self::shapeUser($user, $counts);
-        }, $users);
+        $items = self::shapeUsers($query->get_results());
         if (!empty($arguments['preview'])) {
             return self::preview('delete_users', $items, 'id', (int) $query->get_total());
         }
@@ -758,10 +881,12 @@ class Handlers
         $deleted = [];
         $failed = [];
         foreach ($items as $item) {
-            $response = self::request('DELETE', 'wp/v2/users/' . $item['id'], [
-                'force' => true,
-                'reassign' => $reassign,
-            ]);
+            $response = self::contained(function () use ($item, $reassign) {
+                return self::request('DELETE', 'wp/v2/users/' . $item['id'], [
+                    'force' => true,
+                    'reassign' => $reassign,
+                ]);
+            });
             if (\is_wp_error($response)) {
                 $failed[] = ['id' => $item['id'], 'error' => $response->get_error_message()];
                 continue;
@@ -994,7 +1119,18 @@ class Handlers
             $fields[self::SITE_SETTINGS[$name]] = $value;
         }
 
-        $response = Guard::permitting(self::SITE_OPTIONS, function () use ($fields) {
+        // Core keeps the old language for en_US, which has no file; English is an empty locale.
+        if (($fields['language'] ?? null) === 'en_US') {
+            $fields['language'] = '';
+        }
+
+        $options = self::SITE_OPTIONS;
+        // WordPress 7.2 clears the rewrite rules on a language change; any other write could reroute the site.
+        if (isset($given['language'])) {
+            $options[] = 'rewrite_rules';
+        }
+
+        $response = Guard::permitting($options, function () use ($fields) {
             return self::request('POST', 'wp/v2/settings', $fields);
         });
 
@@ -1011,6 +1147,7 @@ class Handlers
         // Core stores the name and tagline escaped.
         $answer['title'] = self::title($answer['title']);
         $answer['tagline'] = self::title($answer['tagline']);
+        $answer['language'] = $answer['language'] ?: 'en_US';
 
         return $answer;
     }
@@ -1094,8 +1231,56 @@ class Handlers
         }
 
         $response = \rest_do_request($request);
+        if (!$response->is_error()) {
+            return $response;
+        }
 
-        return $response->is_error() ? $response->as_error() : $response;
+        $error = $response->as_error();
+        if ($error->get_error_code() !== 'rest_invalid_param') {
+            return $error;
+        }
+
+        // Core's message names only the field; the reason, such as the valid values, is in params.
+        $reasons = (array) ($error->get_error_data()['params'] ?? []);
+
+        return new \WP_Error('rest_invalid_param', implode(' ', $reasons) ?: $error->get_error_message());
+    }
+
+    /**
+     * Other plugins' code runs per item, so one crash fails only that item.
+     *
+     * @param callable $request - The REST call for the one item.
+     * @return \WP_REST_Response|\WP_Error
+     */
+    private static function contained(callable $request)
+    {
+        $buffers = ob_get_level();
+        try {
+            return $request();
+        } catch (Refused $refused) {
+            throw $refused;
+        } catch (\Throwable $failed) {
+            // A crash inside activate_plugin() leaves its output buffer open.
+            while (ob_get_level() > $buffers) {
+                ob_end_clean();
+            }
+
+            return new \WP_Error('extendify_mcp_crashed', $failed->getMessage());
+        }
+    }
+
+    /**
+     * Core's first revision holds the new value, so a post with none would lose the old one.
+     *
+     * @param int $id - The post about to change.
+     * @return void
+     */
+    private static function keepRevision($id)
+    {
+        // Stops a revision being written on a post this user cannot edit.
+        if (\current_user_can('edit_post', $id)) {
+            \wp_save_post_revision($id);
+        }
     }
 
     /**
@@ -1330,6 +1515,27 @@ class Handlers
     }
 
     /**
+     * @param array  $types - The content types the write would touch.
+     * @param string $named - The type or taxonomy the call named.
+     * @return void
+     * @throws Refused - When a plugin's own abilities serve every one of those types.
+     */
+    private static function leaveToPlugin(array $types, $named)
+    {
+        $served = array_intersect_key(Tools::servedElsewhere(), array_flip($types));
+        if (!$types || count($served) < count($types)) {
+            return;
+        }
+
+        throw new Refused(\esc_html(sprintf(
+            '%1$s is written with the abilities a plugin on this site provides: %2$s. Call list_tools with'
+                . ' their names for the input each takes, then run one with run_tool_write.',
+            $named,
+            implode(', ', array_unique(array_merge(...array_values($served))))
+        )), 'extendify_mcp_served_elsewhere');
+    }
+
+    /**
      * @param string $type - The content type asked for, already held to Tools::types() by the schema.
      * @return string
      */
@@ -1447,24 +1653,6 @@ class Handlers
     }
 
     /**
-     * @param array $arguments - The validated tool arguments.
-     * @return callable|null
-     */
-    private static function registeredBetween(array $arguments)
-    {
-        $registered = self::registered($arguments);
-        if (!$registered) {
-            return null;
-        }
-
-        return function (array $args) use ($registered) {
-            $args['date_query'] = $registered;
-
-            return $args;
-        };
-    }
-
-    /**
      * @param array   $arguments - The validated tool arguments.
      * @param integer $reassign  - The user inheriting the content.
      * @param array   $admins    - The roles that may manage the site.
@@ -1472,25 +1660,40 @@ class Handlers
      */
     private static function deletable(array $arguments, $reassign, array $admins)
     {
-        $kept = array_merge([\get_current_user_id(), $reassign], self::wroteMoreThan((int) $arguments['max_posts']));
-        $args = [
+        $filters = self::userFilters($arguments);
+
+        return array_merge($filters, [
             'role__not_in' => $admins,
-            'exclude' => $kept,
+            'exclude' => array_merge([\get_current_user_id(), $reassign], $filters['exclude'] ?? []),
             'number' => self::DELETE_BATCH,
             'orderby' => 'ID',
             'order' => 'ASC',
             'count_total' => true,
-        ];
-        if (!empty($arguments['role'])) {
-            $args['role'] = $arguments['role'];
-        }
+        ]);
+    }
 
-        $registered = self::registered($arguments);
-        if ($registered) {
-            $args['date_query'] = $registered;
-        }
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array - The role, registration and post-count clauses list_users and delete_users share.
+     */
+    private static function userFilters(array $arguments)
+    {
+        return array_filter([
+            'role__in' => self::roles($arguments),
+            'date_query' => self::registered($arguments),
+            'exclude' => isset($arguments['max_posts']) ? self::wroteMoreThan((int) $arguments['max_posts']) : [],
+        ]);
+    }
 
-        return $args;
+    /**
+     * @param array $arguments - The validated tool arguments.
+     * @return array - Every role named, since one filter may name several and WP_User_Query's role takes one.
+     */
+    private static function roles(array $arguments)
+    {
+        $named = array_map('trim', explode(',', (string) ($arguments['role'] ?? '')));
+
+        return array_values(array_filter($named, 'strlen'));
     }
 
     /**
@@ -1509,20 +1712,23 @@ class Handlers
     }
 
     /**
-     * @param \WP_User $user   - A user the query found.
-     * @param array    $counts - Post counts by user id.
+     * @param \WP_User[] $users - The users a query found.
      * @return array
      */
-    private static function shapeUser(\WP_User $user, array $counts)
+    private static function shapeUsers(array $users)
     {
-        return [
-            'id' => (int) $user->ID,
-            'name' => (string) $user->display_name,
-            'username' => (string) $user->user_login,
-            'roles' => array_values((array) $user->roles),
-            'registered' => gmdate('c', strtotime($user->user_registered)),
-            'post_count' => (int) ($counts[$user->ID] ?? 0),
-        ];
+        $counts = \count_many_users_posts(\wp_list_pluck($users, 'ID'), Tools::types());
+
+        return array_map(function (\WP_User $user) use ($counts) {
+            return [
+                'id' => (int) $user->ID,
+                'name' => (string) $user->display_name,
+                'username' => (string) $user->user_login,
+                'roles' => array_values((array) $user->roles),
+                'registered' => gmdate('c', strtotime($user->user_registered)),
+                'post_count' => (int) ($counts[$user->ID] ?? 0),
+            ];
+        }, $users);
     }
 
     /**
@@ -1646,6 +1852,53 @@ class Handlers
             'extendify_mcp_feature_request_failed',
             'The request could not be sent. Nothing on this site is wrong; tell the user it did not go out.'
         );
+    }
+
+    /**
+     * Cached, this would miss a plugin activated mid-chat.
+     *
+     * @param array $arguments - The validated tool arguments.
+     * @param array $grants    - What the connection is allowed to do.
+     * @return array
+     */
+    public static function listTools(array $arguments, array $grants)
+    {
+        $catalog = Surface::catalog(Surface::offered($grants));
+        $entries = [];
+        if (empty($arguments['names'])) {
+            foreach ($catalog as $name => $tool) {
+                $entries[] = [
+                    'name' => $name,
+                    'summary' => self::summary($tool['definition']['description']),
+                    'changes_site' => $tool['mode'] === Grants::WRITE,
+                ];
+            }
+
+            return ['tools' => $entries];
+        }
+
+        foreach ($arguments['names'] as $asked) {
+            $name = Surface::find($catalog, $asked);
+            if ($name !== null) {
+                $entries[$name] = [
+                    'name' => $name,
+                    'description' => $catalog[$name]['definition']['description'],
+                    'changes_site' => $catalog[$name]['mode'] === Grants::WRITE,
+                    'input_schema' => $catalog[$name]['definition']['inputSchema'],
+                ];
+            }
+        }
+
+        return ['tools' => array_values($entries)];
+    }
+
+    /**
+     * @param string $description - A tool's full description.
+     * @return string - Its first sentence.
+     */
+    private static function summary($description)
+    {
+        return preg_split('/(?<=[.!?])\s+/', trim((string) $description), 2)[0];
     }
 
     /**

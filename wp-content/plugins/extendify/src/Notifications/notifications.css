@@ -28,6 +28,17 @@ body {
 	bottom: var(--extendify-notification-bar-height, 0px);
 }
 
+/* Weglot's stylesheet loads after ours; `body` outranks it. */
+/* no-prefix */
+body .country-selector.weglot-default {
+	bottom: var(--extendify-notification-bar-height, 0px);
+}
+
+/* no-prefix */
+body .country-selector.weglot-inline.weglot-default {
+	bottom: calc(5px + var(--extendify-notification-bar-height, 0px));
+}
+
 /* Without this the wrapper divs stretch the pill to the host bar's full height. */
 /* no-prefix */
 #wpadminbar .extendify-notifications,

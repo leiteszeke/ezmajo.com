@@ -1,6 +1,7 @@
 import { recordAgentActivity } from '@agent/api';
 import { AnimateChunks } from '@agent/components/messages/AnimateChunks';
 import { ReplyOptions } from '@agent/components/ReplyOptions';
+import { customComponents } from '@agent/lib/markdown';
 import pageTours from '@agent/lib/page-tours';
 import tours from '@agent/tours/tours';
 import { SingleTour } from '@agent/workflows/misc/components/ToursList';
@@ -51,7 +52,9 @@ export const AgentMessage = ({ message, animate, active }) => {
 					{animate ? (
 						<AnimateChunks words={blocks} delay={0.1} duration={0.35} />
 					) : (
-						<ReactMarkdown>{decodeEntities(content)}</ReactMarkdown>
+						<ReactMarkdown components={customComponents}>
+							{decodeEntities(content)}
+						</ReactMarkdown>
 					)}
 				</div>
 				{agentSuggestion?.label ? (

@@ -48,13 +48,11 @@ class ProductsData
             ]
         );
 
-        if (\is_wp_error($response)) {
-            return [];
-        }
-
-        $result = json_decode(\wp_remote_retrieve_body($response), true);
+        $result = \is_wp_error($response) ? null : json_decode(\wp_remote_retrieve_body($response), true);
 
         if (!isset($result['success']) || !$result['success']) {
+            // Every admin page load asks for these, so a failure would otherwise block each one.
+            set_transient('extendify_recommendations_products', [], (10 * MINUTE_IN_SECONDS));
             return [];
         }
 

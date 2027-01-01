@@ -1,8 +1,11 @@
+import { withoutComments } from '@draft/lib/without-comments';
+import { withSafeLinks } from '@shared/lib/safe-links';
 import { pasteHandler, serialize } from '@wordpress/blocks';
 import { useRef } from '@wordpress/element';
 
 export const Completion = ({ completion }) => {
-	const blocks = pasteHandler({ plainText: completion });
+	// Parsed as InsertMenu parses it, so the preview shows what goes in.
+	const blocks = pasteHandler({ plainText: withoutComments(completion) });
 	const ref = useRef();
 
 	return (
@@ -13,9 +16,13 @@ export const Completion = ({ completion }) => {
 			data-test="completion-input"
 		>
 			{Array.isArray(blocks) ? (
-				<div dangerouslySetInnerHTML={{ __html: serialize(blocks) }} />
+				<div
+					dangerouslySetInnerHTML={{
+						__html: withSafeLinks(serialize(blocks)),
+					}}
+				/>
 			) : (
-				<div dangerouslySetInnerHTML={{ __html: blocks }} />
+				<div dangerouslySetInnerHTML={{ __html: withSafeLinks(blocks) }} />
 			)}
 		</div>
 	);

@@ -63,6 +63,7 @@ export const socialProfilesShape = z.looseObject({
 	instagram: z.string().nullish(),
 	x: z.string().nullish(),
 	tiktok: z.string().nullish(),
+	linkedin: z.string().nullish(),
 });
 export const getProfileShape = z.looseObject({
 	type: z.string(),
@@ -78,6 +79,7 @@ export const getProfileShape = z.looseObject({
 	products: z.union([z.string(), z.literal(false)]),
 	appointments: z.boolean(),
 	events: z.boolean(),
+	courses: z.boolean().optional(),
 	donations: z.boolean(),
 	multilingual: z.boolean(),
 	contact: z.boolean(),
@@ -101,6 +103,7 @@ export const getStringsShape = z.looseObject({
 	aiHeaders: z.array(z.string()),
 	aiBlogTitles: z.array(z.string()),
 	heroDescription: z.string().optional(),
+	tagline: z.string().optional(),
 });
 
 // get-style
@@ -139,5 +142,7 @@ const designBuildShape = z.looseObject({
 			patterns: z.array(patternShape),
 		}),
 	),
+	sampleContent: z.boolean().optional(),
+	launchDecisions: getLaunchDecisionsShape.nullish(),
 });
 export const getDesignBuildShape = designBuildShape;

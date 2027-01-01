@@ -89,9 +89,7 @@ class BlockStyleVariations
             }
 
             $variations = is_array($block) ? ($block['variations'] ?? []) : [];
-            $ours = array_filter(array_keys((array) $variations), function ($name) {
-                return is_string($name) && strpos($name, 'ext-') === 0;
-            });
+            $ours = array_filter(array_keys((array) $variations), [self::class, 'isOurName']);
 
             if ($ours) {
                 $names[$blockType] = array_values($ours);
@@ -131,13 +129,28 @@ class BlockStyleVariations
     }
 
     /**
+     * A variation name becomes a CSS class and goes into core's inline
+     * registerBlockStyle() script, so only a plain slug is kept.
+     *
+     * @param mixed $name - A variation name from a write or the stored option.
+     * @return bool
+     */
+    private static function isOurName($name)
+    {
+        return is_string($name) && preg_match('~^ext-[a-z0-9-]+$~', $name) === 1;
+    }
+
+    /**
      * @param mixed $stored - The persisted names per block type.
      * @return array<string, array<string>>
      */
     private static function validBlockTypes($stored)
     {
         $names = is_array($stored) ? $stored : [];
-        return array_filter($names, [self::class, 'isValidBlockType'], ARRAY_FILTER_USE_KEY);
+        $names = array_filter($names, [self::class, 'isValidBlockType'], ARRAY_FILTER_USE_KEY);
+        return array_filter(array_map(function ($blockNames) {
+            return array_values(array_filter((array) $blockNames, [self::class, 'isOurName']));
+        }, $names));
     }
 
     /**

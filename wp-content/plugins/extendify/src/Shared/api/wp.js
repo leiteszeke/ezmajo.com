@@ -1,7 +1,10 @@
 import { AI_HOST } from '@constants';
-import { renderAiLabelPill, stampAiLabel } from '@shared/lib/ai-label';
+import {
+	aiAltText,
+	renderAiLabelPill,
+	stampAiLabel,
+} from '@shared/lib/ai-label';
 import apiFetch from '@wordpress/api-fetch';
-import { sprintf } from '@wordpress/i18n';
 import { addQueryArgs } from '@wordpress/url';
 
 export const getPlugin = async (slug) => {
@@ -77,12 +80,8 @@ export const loadImage = (img) => {
 const shouldDisclose = (metadata) =>
 	Boolean(metadata.aiGenerated) && Boolean(metadata.disclose);
 
-const altText = (metadata) => {
-	if (!shouldDisclose(metadata)) return metadata.alt ?? '';
-	const pattern =
-		window.extSharedData?.aiImageAltPattern ?? '%s (AI-generated)';
-	return sprintf(pattern, metadata.alt ?? '').trim();
-};
+const altText = (metadata) =>
+	shouldDisclose(metadata) ? aiAltText(metadata.alt) : (metadata.alt ?? '');
 
 export const importImage = async (imageUrl, metadata = {}) => {
 	const image = new Image();

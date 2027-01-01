@@ -32,6 +32,7 @@ export const getPluginsScriptData = async ([slugs, ineligible]) => {
 
 export const patchActivation = async ({
 	activationId,
+	activationToken,
 	selectedPlugins,
 	status,
 	context,
@@ -43,6 +44,7 @@ export const patchActivation = async ({
 		body: JSON.stringify({
 			...basics,
 			activationId,
+			activationToken,
 			selectedPlugins,
 			status,
 			context,
@@ -60,14 +62,20 @@ export const usePluginsActivation = (plugins, ineligible = []) => {
 		isLoading: loading,
 		error,
 	} = useSWRImmutable([slugs, ineligible], getPluginsScriptData);
-	const { activationId, ...scriptData } = data ?? {};
+	const { activationId, activationToken, ...scriptData } = data ?? {};
 
 	const selectedPlugins = plugins
 		.filter((plugin) => plugin.selected)
 		.map((plugin) => plugin.slug);
 
 	const activatePlugins = ({ status, context = undefined }) =>
-		patchActivation({ activationId, selectedPlugins, status, context });
+		patchActivation({
+			activationId,
+			activationToken,
+			selectedPlugins,
+			status,
+			context,
+		});
 
 	return { scriptData, activatePlugins, loading, error };
 };

@@ -1,6 +1,6 @@
 // Functions that interact with WordPress
 
-import blogSampleData from '@launch/_data/blog-sample.json';
+import blogSampleData from '@auto-launch/_data/blog-sample.json';
 import apiFetch from '@wordpress/api-fetch';
 import { __, sprintf } from '@wordpress/i18n';
 import { addQueryArgs } from '@wordpress/url';
@@ -47,15 +47,22 @@ export const clearSiteImages = () =>
 		method: 'POST',
 	});
 
-export const getPageById = (id) => {
+export const getPageById = async (id) => {
 	try {
-		return apiFetch({ path: `/wp/v2/pages/${id}` });
+		return await apiFetch({ path: `/wp/v2/pages/${id}` });
 	} catch {
 		return null;
 	}
 };
 
 const getTemplateParts = () => apiFetch({ path: '/wp/v2/template-parts' });
+
+export const getMobileMenu = async () => {
+	const parts = await getTemplateParts();
+	return parts.find(
+		({ theme, slug }) => theme === 'extendable' && slug === 'mobile-menu',
+	);
+};
 
 export const getHeadersAndFooters = async ({ useNavFooter = false } = {}) => {
 	const patterns = await getTemplateParts();

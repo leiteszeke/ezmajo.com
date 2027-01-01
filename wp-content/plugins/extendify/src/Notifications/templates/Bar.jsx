@@ -22,8 +22,13 @@ export const Bar = ({
 	dismissible,
 	onDismiss,
 	onClick,
+	placement,
 }) => {
-	const { title, content } = notification;
+	const phone = placement === 'phone';
+	const compact = phone || placement === 'slot-compact';
+	const inShell = compact || placement === 'slot';
+	const { content } = notification;
+	const title = (compact && notification['title-mobile']) || notification.title;
 	const ctaLabel = notification['cta-label'];
 	const icon = iconFor(notification.icon);
 	const colors = colorsOf(notification);
@@ -44,6 +49,7 @@ export const Bar = ({
 
 	// The agent reads this to keep its panel and the scaled page off the bar.
 	useEffect(() => {
+		if (inShell) return;
 		const root = document.documentElement;
 		const publish = () =>
 			root.style.setProperty(
@@ -59,7 +65,7 @@ export const Bar = ({
 			observer.disconnect();
 			root.style.removeProperty('--extendify-notification-bar-height');
 		};
-	}, []);
+	}, [inShell]);
 
 	return (
 		<aside
@@ -69,11 +75,22 @@ export const Bar = ({
 				__('Site status', 'extendify-local')
 			}
 			// Below core's admin-bar breakpoint a full-width banner covers the content it reports on.
-			className="fixed bottom-0 left-0 right-0 z-higher hidden items-center gap-4 bg-design-main px-5 py-3.5 text-base text-design-text md:flex"
+			className={classNames(
+				'items-center bg-design-main text-base text-design-text',
+				{
+					relative: compact,
+					'w-full gap-3 rounded-xl px-4 py-3 shadow-lg': phone,
+					'gap-4 px-5 py-3.5': !phone,
+					flex: inShell,
+					'fixed bottom-0 left-0 right-0 z-higher hidden md:flex': !inShell,
+					'size-full rounded-[inherit]': inShell && !phone,
+				},
+			)}
 			style={barVariables(colors)}
 			data-test="notification-bar"
+			data-placement={placement}
 		>
-			{icon && (
+			{icon && !compact && (
 				<span
 					className="flex size-10 shrink-0 items-center justify-center rounded-full bg-banner-main text-banner-text"
 					style={barIconVariables(colors)}
@@ -83,8 +100,15 @@ export const Bar = ({
 				</span>
 			)}
 			<div className="min-w-0 flex-1">
-				<div className="text-[15px] font-bold">{title}</div>
-				<div className="mt-0.5 text-[13px]">{content}</div>
+				<div
+					className={classNames('text-[15px] font-bold', {
+						'line-clamp-2': compact,
+					})}
+					data-test="notification-bar-title"
+				>
+					{title}
+				</div>
+				{!compact && <div className="mt-0.5 text-[13px]">{content}</div>}
 			</div>
 			{ctaLabel && action && (
 				<button
@@ -113,8 +137,15 @@ export const Bar = ({
 			{dismissible && (
 				<DismissButton
 					onClick={onDismiss}
-					size={24}
-					className="flex size-8 shrink-0 items-center justify-center rounded-xs text-design-text hover:opacity-80"
+					size={compact ? 16 : 24}
+					className={classNames(
+						'flex shrink-0 items-center justify-center text-design-text hover:opacity-80',
+						{
+							'absolute -top-2 -right-2 size-6 rounded-full bg-design-main shadow-md':
+								compact,
+							'size-8 rounded-xs': !compact,
+						},
+					)}
 				/>
 			)}
 		</aside>

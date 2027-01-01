@@ -1,5 +1,7 @@
 import { pageNames } from '@shared/lib/pages';
 import apiFetch from '@wordpress/api-fetch';
+import { serializeRawBlock } from '@wordpress/blocks';
+import { escapeHTML } from '@wordpress/escape-html';
 import { __ } from '@wordpress/i18n';
 import { addQueryArgs } from '@wordpress/url';
 
@@ -24,8 +26,9 @@ export const updateNavigation = (id, content) =>
 		data: { content },
 	});
 
-const navLink = (attributes) =>
-	`<!-- wp:navigation-link ${JSON.stringify(attributes)} /-->`;
+// A page title can hold "-->", and plain JSON would end the block comment there.
+const navLink = (attrs) =>
+	serializeRawBlock({ blockName: 'core/navigation-link', attrs });
 
 const pluginPageLink = (page) =>
 	navLink({
@@ -247,7 +250,10 @@ export const addPageLinksToNav = async (
 
 const getNavAttributes = (headerCode) => {
 	try {
-		return JSON.parse(headerCode.match(/<!-- wp:navigation([\s\S]*?)-->/)[1]);
+		return JSON.parse(
+			// (?!-) excludes wp:navigation-overlay-close, the mobile menu's close button.
+			headerCode.match(/<!-- wp:navigation(?!-)([\s\S]*?)-->/)[1],
+		);
 	} catch (_e) {
 		return {};
 	}
@@ -260,16 +266,29 @@ export const updateNavAttributes = (headerCode, attributes) => {
 	});
 	return headerCode.replace(
 		// biome-ignore lint: don't want to refactor and test this regex now
-		/(<!--\s*wp:navigation\b[^>]*>)([^]*?)(<!--\s*\/wp:navigation\s*-->)/gi,
+		/(<!--\s*wp:navigation(?!-)[^>]*>)([^]*?)(<!--\s*\/wp:navigation\s*-->)/gi,
 		`<!-- wp:navigation ${newAttributes} /-->`,
 	);
+};
+
+// Self-closing, since updateNavAttributes runs first; (?!-) excludes the
+// overlay-close button.
+export const stripNavigation = (code) =>
+	code.replace(/<!--\s*wp:navigation(?!-)[^>]*?\/-->\s*/i, '');
+
+// A bare page-list would list every page; ref points it at the created menu.
+export const updateMobileMenuNav = (mobileMenuCode, { ref, objective }) => {
+	if (!mobileMenuCode) return null;
+	const code = updateNavAttributes(mobileMenuCode, { ref });
+	return objective === 'landing-page' ? stripNavigation(code) : code;
 };
 
 const getNavExtrasBlock = (launchDecisions) => {
 	switch (launchDecisions?.navExtras) {
 		case 'button': {
-			const label =
-				launchDecisions?.navButtonLabel || __('Get Started', 'extendify-local');
+			const label = escapeHTML(
+				launchDecisions?.navButtonLabel || __('Get Started', 'extendify-local'),
+			);
 			return `<!-- wp:buttons {"className":"ext-nav-extras-btn"} -->
 <div class="wp-block-buttons ext-nav-extras-btn"><!-- wp:button {"className":"is-style-ext-preset\u002d\u002dbutton\u002d\u002dnatural-1\u002d\u002dbutton-1","style":{"spacing":{"padding":{"left":"20px","right":"20px","top":"8px","bottom":"8px"}},"typography":{"lineHeight":1.6}},"fontSize":"small"} -->
 <div class="wp-block-button is-style-ext-preset--button--natural-1--button-1"><a class="wp-block-button__link has-small-font-size has-custom-font-size wp-element-button" href="#extendify-navbar-cta" style="padding-top:8px;padding-right:20px;padding-bottom:8px;padding-left:20px;line-height:1.6">${label}</a></div>
@@ -278,12 +297,12 @@ const getNavExtrasBlock = (launchDecisions) => {
 		}
 		case 'phone-number':
 			return `<!-- wp:group {"className":"ext-nav-extras-phone","style":{"spacing":{"blockGap":"6px"}},"layout":{"type":"flex","flexWrap":"nowrap","verticalAlignment":"center"}} -->
-<div class="wp-block-group ext-nav-extras-phone"><!-- wp:image {"sizeSlug":"large","style":{"layout":{"selfStretch":"fixed","flexSize":"21px"},"color":{"duotone":"var:preset|duotone|primary-foreground"},"spacing":{"margin":{"bottom":"6px"}}}} -->
+<div class="wp-block-group ext-nav-extras-phone"><!-- wp:image {"sizeSlug":"large","style":{"layout":{"selfStretch":"fixed","flexSize":"21px"},"color":{"duotone":"var:preset|duotone|foreground-and-background"},"spacing":{"margin":{"bottom":"6px"}}}} -->
 <figure class="wp-block-image size-large" style="margin-bottom:6px"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiIgZmlsbD0iIzAwMDAwMCIgdmlld0JveD0iMCAwIDI1NiAyNTYiPjxwYXRoIGQ9Ik0yMjQsMTU0LjhsLTQ3LjA5LTIxLjExLS4xOC0uMDhhMTkuOTQsMTkuOTQsMCwwLDAtMTksMS43NSwxMy4wOCwxMy4wOCwwLDAsMC0xLjEyLjg0bC0yMi4zMSwxOWMtMTMtNy4wNS0yNi40My0yMC4zNy0zMy40OS0zMy4yMWwxOS4wNi0yMi42NmExMS43NiwxMS43NiwwLDAsMCwuODUtMS4xNSwyMCwyMCwwLDAsMCwxLjY2LTE4LjgzLDEuNDIsMS40MiwwLDAsMS0uMDgtLjE4TDEwMS4yLDMyQTIwLjA2LDIwLjA2LDAsMCwwLDgwLjQyLDIwLjE1LDYwLjI3LDYwLjI3LDAsMCwwLDI4LDgwYzAsODEuNjEsNjYuMzksMTQ4LDE0OCwxNDhhNjAuMjcsNjAuMjcsMCwwLDAsNTkuODUtNTIuNDJBMjAuMDYsMjAuMDYsMCwwLDAsMjI0LDE1NC44Wk0xNzYsMjA0QTEyNC4xNSwxMjQuMTUsMCwwLDEsNTIsODAsMzYuMjksMzYuMjksMCwwLDEsODAuNDgsNDQuNDZsMTguODIsNDJMODAuMTQsMTA5LjI4YTEyLDEyLDAsMCwwLS44NiwxLjE2QTIwLDIwLDAsMCwwLDc4LDEzMC4wOGM5LjQyLDE5LjI4LDI4LjgzLDM4LjU2LDQ4LjMxLDQ4QTIwLDIwLDAsMCwwLDE0NiwxNzYuNjNhMTEuNjMsMTEuNjMsMCwwLDAsMS4xMS0uODVsMjIuNDMtMTkuMDcsNDIsMTguODFBMzYuMjksMzYuMjksMCwwLDEsMTc2LDIwNFoiPjwvcGF0aD48L3N2Zz4=" alt=""/></figure>
 <!-- /wp:image -->
 
-<!-- wp:paragraph {"className":"no-underline","style":{"elements":{"link":{"color":{"text":"var:preset|color|primary"}}},"typography":{"fontSize":"18px","fontStyle":"normal","fontWeight":"700","textDecoration":"none"}},"textColor":"primary"} -->
-<p class="no-underline has-primary-color has-text-color has-link-color" style="font-size:18px;font-style:normal;font-weight:700;text-decoration:none"><a href="tel:206-555-0100" data-type="tel" data-id="tel:206-555-0100">206-555-0100</a></p>
+<!-- wp:paragraph {"className":"no-underline","style":{"elements":{"link":{"color":{"text":"var:preset|color|foreground"}}},"typography":{"fontSize":"18px","fontStyle":"normal","fontWeight":"700","textDecoration":"none"}},"textColor":"foreground"} -->
+<p class="no-underline has-foreground-color has-text-color has-link-color" style="font-size:18px;font-style:normal;font-weight:700;text-decoration:none"><a href="tel:206-555-0100" data-type="tel" data-id="tel:206-555-0100">206-555-0100</a></p>
 <!-- /wp:paragraph --></div>
 <!-- /wp:group -->`;
 		case 'social-icons':
@@ -321,20 +340,52 @@ export const injectWooCommerceIcons = (headerCode) => {
 	return headerCode.replace(navBlock, (nav) => `${nav}\n${icons}`);
 };
 
-export const injectNavExtras = (headerCode, launchDecisions) => {
+// WP bakes Woo's hooked icons into fetched headers.
+export const stripWooCommerceIcons = (headerCode) =>
+	headerCode.replace(
+		/\s*<!--\s*wp:woocommerce\/(?:mini-cart|customer-account)\b[^>]*?\/-->/g,
+		'',
+	);
+
+// Else a fresh extra stacks on top of a stale one.
+const stripInlineNavExtras = (headerCode) =>
+	headerCode.replace(
+		/<!--\s*wp:([\w-]+)\b[^>]*ext-nav-extras-[\w-]+[^>]*-->[\s\S]*?<!--\s*\/wp:\1\s*-->\s*/g,
+		'',
+	);
+
+export const stripSocialLinks = (code) =>
+	code.replace(
+		/<!--\s*wp:social-links\b[^>]*>.*?<!--\s*\/wp:social-links\s*-->/gis,
+		'',
+	);
+
+const HEADER_EXTRAS_PART =
+	/<!--\s*wp:template-part\s*\{[\s\S]*?"slug":"header-extras"[\s\S]*?\/-->/;
+
+// Checks the enclosing group, not adjacency, since builds can insert blocks
+// between the navigation and the part.
+const extrasSlotStandsAlone = (headerCode) => {
+	const partIdx = headerCode.search(HEADER_EXTRAS_PART);
+	if (partIdx === -1) return false;
+
+	const groupIdx = headerCode.lastIndexOf(
+		'"className":"ext-nav-extras"',
+		partIdx,
+	);
+	if (groupIdx === -1) return true;
+
+	return !/<!--\s*wp:navigation(?!-)/.test(headerCode.slice(groupIdx, partIdx));
+};
+
+const injectNavExtrasInline = (headerCode, launchDecisions) => {
 	const navExtras = launchDecisions?.navExtras;
 	if (!navExtras || navExtras === 'none') return headerCode;
 
 	const block = getNavExtrasBlock(launchDecisions);
 	if (!block) return headerCode;
 
-	// Strip any existing ext-nav-extras-* block so we don't stack with what the
-	// header may already ship with.
-	const stripped = headerCode.replace(
-		/<!--\s*wp:([\w-]+)\b[^>]*ext-nav-extras-[\w-]+[^>]*-->[\s\S]*?<!--\s*\/wp:\1\s*-->\s*/g,
-		'',
-	);
-
+	const stripped = stripInlineNavExtras(headerCode);
 	const markerIdx = stripped.indexOf('ext-nav-extras');
 	if (markerIdx === -1) return stripped;
 
@@ -345,4 +396,25 @@ export const injectNavExtras = (headerCode, launchDecisions) => {
 
 	const insertAt = markerIdx + groupCloseMatch.index;
 	return `${stripped.slice(0, insertAt)}${block}\n${stripped.slice(insertAt)}`;
+};
+
+// The part is shared with the mobile menu, so the extra lands there instead of inline.
+export const injectNavExtras = (headerCode, launchDecisions) => {
+	if (!HEADER_EXTRAS_PART.test(headerCode)) {
+		return {
+			headerCode: injectNavExtrasInline(headerCode, launchDecisions),
+			extrasPartContent: null,
+		};
+	}
+
+	const strippedHeaderCode = stripInlineNavExtras(headerCode);
+	const navExtras = launchDecisions?.navExtras;
+	const extrasPartContent =
+		navExtras && navExtras !== 'none'
+			? (getNavExtrasBlock(launchDecisions) ?? '')
+			: extrasSlotStandsAlone(strippedHeaderCode)
+				? getNavExtrasBlock({ navExtras: 'social-icons' })
+				: '';
+
+	return { headerCode: strippedHeaderCode, extrasPartContent };
 };

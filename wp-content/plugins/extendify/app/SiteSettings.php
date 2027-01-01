@@ -57,4 +57,21 @@ class SiteSettings
         \wp_cache_set($cacheKey, $createdAt);
         return $createdAt;
     }
+
+    /**
+     * Get when the owner last finished onboarding
+     *
+     * @return string|NULL
+     */
+    public static function getLaunchCompletedAt()
+    {
+        $completedAt = \get_option('extendify_onboarding_completed', null);
+        if (!is_string($completedAt)) {
+            return null;
+        }
+
+        // Older sites may hold a flag like '1' rather than a date.
+        $timestamp = strtotime($completedAt);
+        return $timestamp > 0 ? $completedAt : null;
+    }
 }

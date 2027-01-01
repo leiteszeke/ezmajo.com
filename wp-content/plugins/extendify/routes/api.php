@@ -25,6 +25,7 @@ use Extendify\Launch\Controllers\WPController;
 use Extendify\Launch\Controllers\WooCommerceController;
 use Extendify\AutoLaunch\Controllers\WPController as AutoLaunchWPController;
 use Extendify\AutoLaunch\Controllers\WooCommerceController as AutoLaunchWooCommerceController;
+use Extendify\AutoLaunch\Controllers\MasteriyoController as AutoLaunchMasteriyoController;
 
 use Extendify\Library\Controllers\SiteController;
 
@@ -36,6 +37,17 @@ use Extendify\Agent\Controllers\ContentController as AgentContentController;
 use Extendify\Agent\Controllers\OptionsController as AgentOptionsController;
 use Extendify\Agent\Controllers\SiteNavigationController as AgentSiteNavigationController;
 use Extendify\Agent\Controllers\UpdateBlocksController as AgentUpdateBlocksController;
+use Extendify\AgentX\Controllers\ConversationController as AgentXConversationController;
+use Extendify\AgentX\Controllers\CourseController as AgentXCourseController;
+use Extendify\AgentX\Controllers\DesignController as AgentXDesignController;
+use Extendify\AgentX\Controllers\DraftController as AgentXDraftController;
+use Extendify\AgentX\Controllers\GuideController as AgentXGuideController;
+use Extendify\AgentX\Controllers\MapsController as AgentXMapsController;
+use Extendify\AgentX\Controllers\MediaController as AgentXMediaController;
+use Extendify\AgentX\Controllers\PageStatusController as AgentXPageStatusController;
+use Extendify\AgentX\Controllers\PluginsController as AgentXPluginsController;
+use Extendify\AgentX\Controllers\ProfileController as AgentXProfileController;
+use Extendify\AgentX\Controllers\SettingsController as AgentXSettingsController;
 
 use Extendify\PluginNotifications\Controllers\NotificationsController;
 use Extendify\Shared\Controllers\AutoUpdateController;
@@ -51,7 +63,9 @@ use Extendify\Shared\Controllers\ImageGenerationController;
 use Extendify\Shared\Services\PluginsActivation\SimplyBook as SimplyBookActivation;
 use Extendify\Shared\Services\PluginsActivation\TranslatePress as TranslatePressActivation;
 use Extendify\Shared\Services\PluginsActivation\Imagify as ImagifyActivation;
+use Extendify\Shared\Services\PluginsActivation\LovedByAI as LovedByAIActivation;
 use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation;
+use Extendify\Shared\Services\PluginsActivation\Weglot as WeglotActivation;
 
 \add_action(
     'rest_api_init',
@@ -80,6 +94,12 @@ use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation
         ApiRouter::get('/auto-launch/options', [AutoLaunchWPController::class, 'getOption']);
         ApiRouter::post('/auto-launch/save-pattern', [AutoLaunchWPController::class, 'savePattern']);
         ApiRouter::get('/auto-launch/active-plugins', [AutoLaunchWPController::class, 'getActivePlugins']);
+        ApiRouter::get(
+            '/auto-launch/post-type-archive-link',
+            [AutoLaunchWPController::class, 'getPostTypeArchiveLink']
+        );
+        ApiRouter::post('/auto-launch/store-defaults', [AutoLaunchWPController::class, 'setStoreDefaults']);
+        ApiRouter::post('/auto-launch/weglot-project', [AutoLaunchWPController::class, 'connectWeglot']);
         ApiRouter::get('/auto-launch/prefetch-assist-data', [AutoLaunchWPController::class, 'prefetchAssistData']);
         ApiRouter::post('/auto-launch/create-navigation', [AutoLaunchWPController::class, 'createNavigationWithMeta']);
         ApiRouter::get('/auto-launch/get-navigation', [AutoLaunchWPController::class, 'getNavigation']);
@@ -90,6 +110,14 @@ use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation
         ApiRouter::get(
             '/auto-launch/import-woocommerce',
             [AutoLaunchWooCommerceController::class, 'importTemporaryProducts']
+        );
+        ApiRouter::post(
+            '/auto-launch/import-masteriyo-courses',
+            [AutoLaunchMasteriyoController::class, 'importCourses']
+        );
+        ApiRouter::post(
+            '/auto-launch/enable-masteriyo-woo-integration',
+            [AutoLaunchMasteriyoController::class, 'enableWooIntegration']
         );
 
         // Assist.
@@ -136,6 +164,63 @@ use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation
         ApiRouter::post('/agent/content-search', [AgentContentController::class, 'search']);
         ApiRouter::post('/agent/content-read', [AgentContentController::class, 'read']);
 
+        // AgentX.
+        ApiRouter::post('/agentx/draft/edit', [AgentXDraftController::class, 'editBlock']);
+        ApiRouter::post('/agentx/draft/replace', [AgentXDraftController::class, 'replaceText']);
+        ApiRouter::post('/agentx/draft/variation', [AgentXDraftController::class, 'chooseVariation']);
+        ApiRouter::post('/agentx/draft/style', [AgentXDraftController::class, 'chooseStyle']);
+        ApiRouter::post('/agentx/draft/palette', [AgentXDraftController::class, 'choosePalette']);
+        ApiRouter::post('/agentx/draft/theme-setting', [AgentXDraftController::class, 'chooseThemeSetting']);
+        ApiRouter::post('/agentx/draft/layout', [AgentXDraftController::class, 'chooseLayout']);
+        ApiRouter::post('/agentx/draft/look', [AgentXDraftController::class, 'chooseLook']);
+        ApiRouter::post('/agentx/draft/undo', [AgentXDraftController::class, 'undo']);
+        ApiRouter::post('/agentx/draft/drop', [AgentXDraftController::class, 'drop']);
+        ApiRouter::post('/agentx/draft/redo', [AgentXDraftController::class, 'redo']);
+        ApiRouter::post('/agentx/draft/restore', [AgentXDraftController::class, 'restore']);
+        ApiRouter::post('/agentx/draft/live', [AgentXDraftController::class, 'live']);
+        ApiRouter::post('/agentx/draft/revert', [AgentXDraftController::class, 'revert']);
+        ApiRouter::get('/agentx/draft/changes', [AgentXDraftController::class, 'changes']);
+        ApiRouter::post('/agentx/draft/discard', [AgentXDraftController::class, 'discard']);
+        ApiRouter::post('/agentx/draft/save', [AgentXDraftController::class, 'save']);
+        ApiRouter::post('/agentx/draft/resolve', [AgentXDraftController::class, 'resolve']);
+        ApiRouter::get('/agentx/presence', [AgentXDraftController::class, 'presence']);
+        ApiRouter::post('/agentx/draft/check', [AgentXDraftController::class, 'check']);
+        ApiRouter::get('/agentx/design/colors', [AgentXDesignController::class, 'colors']);
+        ApiRouter::post('/agentx/design/made', [AgentXDesignController::class, 'made']);
+        ApiRouter::get('/agentx/design/made-style', [AgentXDesignController::class, 'madeStyle']);
+        ApiRouter::get('/agentx/design/fonts', [AgentXDesignController::class, 'fonts']);
+        ApiRouter::get('/agentx/design/vibe', [AgentXDesignController::class, 'vibe']);
+        ApiRouter::get('/agentx/design/layout', [AgentXDesignController::class, 'layout']);
+        ApiRouter::get('/agentx/design/look', [AgentXDesignController::class, 'look']);
+        ApiRouter::post('/agentx/setting', [AgentXSettingsController::class, 'update']);
+        ApiRouter::post('/agentx/profile', [AgentXProfileController::class, 'update']);
+        ApiRouter::post('/agentx/guide', [AgentXGuideController::class, 'update']);
+        ApiRouter::get('/agentx/store-guide', [AgentXGuideController::class, 'store']);
+        ApiRouter::post('/agentx/store-guide', [AgentXGuideController::class, 'storeStep']);
+        ApiRouter::get('/agentx/bookings-guide', [AgentXGuideController::class, 'bookings']);
+        ApiRouter::post('/agentx/bookings-guide', [AgentXGuideController::class, 'bookingsStep']);
+        ApiRouter::get('/agentx/domains', [AgentXGuideController::class, 'domains']);
+        ApiRouter::post('/agentx/conversation', [AgentXConversationController::class, 'save']);
+        ApiRouter::get('/agentx/page-status', [AgentXPageStatusController::class, 'target']);
+        ApiRouter::post('/agentx/page-status', [AgentXPageStatusController::class, 'change']);
+        ApiRouter::post('/agentx/pages/check', [AgentXPageStatusController::class, 'facts']);
+        ApiRouter::post('/agentx/pages/delete', [AgentXPageStatusController::class, 'delete']);
+        ApiRouter::get('/agentx/trash', [AgentXPageStatusController::class, 'trashed']);
+        ApiRouter::get('/agentx/find-text', [AgentXPageStatusController::class, 'findText']);
+        ApiRouter::get('/agentx/read-page', [AgentXPageStatusController::class, 'readPage']);
+        ApiRouter::post('/agentx/map-preview', [AgentXMapsController::class, 'preview']);
+        ApiRouter::post('/agentx/media/import', [AgentXMediaController::class, 'import']);
+        ApiRouter::get('/agentx/media/optimized', [AgentXMediaController::class, 'optimized']);
+        ApiRouter::post('/agentx/trash/restore', [AgentXPageStatusController::class, 'restore']);
+        ApiRouter::get('/agentx/plugins', [AgentXPluginsController::class, 'index']);
+        ApiRouter::get('/agentx/screens', [AgentXPluginsController::class, 'screens']);
+        ApiRouter::post('/agentx/install-plugin', [AgentXPluginsController::class, 'install']);
+        ApiRouter::get('/agentx/translated-home', [AgentXPluginsController::class, 'translatedHome']);
+        ApiRouter::post('/agentx/update-plugin', [AgentXPluginsController::class, 'update']);
+        ApiRouter::post('/agentx/imagify-quota', [AgentXPluginsController::class, 'imagifyQuota']);
+        ApiRouter::get('/agentx/course', [AgentXCourseController::class, 'show']);
+        ApiRouter::post('/agentx/course', [AgentXCourseController::class, 'update']);
+
         // Site visibility.
         ApiRouter::post('/site-visibility/publish', [SiteVisibilityController::class, 'publish']);
         ApiRouter::post('/site-visibility/unpublish', [SiteVisibilityController::class, 'unpublish']);
@@ -178,6 +263,14 @@ use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation
         ApiRouter::post(
             MetricoolActivation::createAccountRoute(),
             [MetricoolActivation::class, 'createAccount']
+        );
+        ApiRouter::post(
+            WeglotActivation::createAccountRoute(),
+            [WeglotActivation::class, 'createAccount']
+        );
+        ApiRouter::post(
+            LovedByAIActivation::createAccountRoute(),
+            [LovedByAIActivation::class, 'createAccount']
         );
     }
 );

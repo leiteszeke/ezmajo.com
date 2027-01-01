@@ -77,12 +77,10 @@ export const ChatMessages = () => {
 	const lastId = messages.at(-1)?.id;
 	const lastDetails = messages.at(-1)?.details;
 	// A run's receipt follows its tool, so the newest card is never the last message.
-	const lastRunId = messages
-		.toReversed()
-		.find(
-			(message) =>
-				message.type === 'tool' && hasRunComponent(message.details?.id),
-		)?.id;
+	const lastRunId = messages.findLast(
+		(message) =>
+			message.type === 'tool' && hasRunComponent(message.details?.id),
+	)?.id;
 	const cardMessageId = messages[cardMessageIndex(messages)]?.id;
 	const pendingTool =
 		messages.at(-1)?.type === 'tool' && !('result' in (lastDetails ?? {}));

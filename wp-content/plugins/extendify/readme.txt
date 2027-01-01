@@ -2,8 +2,8 @@
 Contributors: extendify, kbat82, clubkert, arturgrabo
 Tags: templates, patterns, layouts, blocks, gutenberg, layout, template, editor, library, page builder, gutenberg blocks, wordpress blocks
 Requires at least: 6.5
-Tested up to: 7.1
-Stable tag: 3.2.3
+Tested up to: 7.2
+Stable tag: 3.3.7
 Requires PHP: 7.0
 License: GPLv2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -87,6 +87,34 @@ Nope! Extendify imports lightweight block-based content that is served directly 
 3. The Extendify library, as seen with the Twenty Twenty Two block theme
 
 == Changelog ==
+
+= 3.3.7 - 2026-12-22 =
+- Various bug fixes and improvements
+
+= 3.3.6 - 2026-12-18 =
+- Various bug fixes and improvements
+
+= 3.3.5 - 2026-12-08 =
+- Various bug fixes and improvements
+
+= 3.3.4 - 2026-12-03 =
+- Various bug fixes and improvements, including fixes for WordPress 7.2
+
+= 3.3.3 - 2026-11-30 =
+- Various bug fixes and improvements
+
+= 3.3.2 - 2026-11-26 =
+- Various bug fixes and improvements
+
+= 3.3.1 - 2026-11-19 =
+- Various bug fixes and improvements
+
+= 3.3.0 - 2026-11-10 =
+- Rebuilt the AI Agent
+- Various bug fixes and improvements
+
+= 3.2.4 - 2026-10-22 =
+- Various bug fixes and improvements
 
 = 3.2.3 - 2026-10-08 =
 - Various bug fixes and improvements

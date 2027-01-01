@@ -34,14 +34,14 @@ class AdminPageRouter
 
         // Add a dropdown above Dashboard in the admin toolbar.
         \add_action('admin_bar_menu', function ($wpAdminBar) {
-            if (!PartnerData::$id || is_admin()) {
+            if (!PartnerData::$id || is_admin() || PartnerData::setting('hideSiteAssistant')) {
                 return;
             }
 
             $wpAdminBar->add_node([
                 'id' => 'extendify-site-assistant',
                 'title' => \__('Site Assistant', 'extendify-local'),
-                'href' => \admin_url() . $this->getRoute(),
+                'href' => \admin_url('admin.php?page=extendify-assist'),
                 'parent' => 'site-name',
                 'meta' => ['position' => 1],
             ]);
@@ -50,7 +50,8 @@ class AdminPageRouter
         // When Launch is finished, fire this to set the correct permalinks.
         // phpcs:ignore WordPress.Security.NonceVerification
         if (isset($_GET['extendify-launch-success'])) {
-            \add_action('admin_init', function () {
+            // Not admin_init: a hidden Site Assistant page is refused before it runs.
+            \add_action('admin_menu', function () {
                 \flush_rewrite_rules();
             });
         }
@@ -61,20 +62,25 @@ class AdminPageRouter
                 return;
             }
 
-            $assist = new AssistAdminPage();
-            // Adds the top Assist menu.
-            $this->addAdminMenu(
-                __('Site Assistant', 'extendify-local'),
-                $assist->slug,
-                [$assist, 'pageContent']
-            );
+            $showAssist = !PartnerData::setting('hideSiteAssistant');
+            if ($showAssist) {
+                $assist = new AssistAdminPage();
+                $this->addAdminMenu(
+                    __('Site Assistant', 'extendify-local'),
+                    $assist->slug,
+                    [$assist, 'pageContent']
+                );
+            }
 
             if (!Config::$showLaunch) {
                 return;
             }
 
+            // Uses a "dummy" page for adding pages without a menu.
+            $parent = constant('EXTENDIFY_DEVMODE') && $showAssist ? 'extendify-assist' : 'extendify-page';
             $launch = new LaunchAdminPage();
             $this->addSubMenu(
+                $parent,
                 // translators: Launch is a noun.
                 __('Launch', 'extendify-local'),
                 $launch->slug,
@@ -82,6 +88,7 @@ class AdminPageRouter
             );
             $autoLaunch = new AutoLaunchAdminPage();
             $this->addSubMenu(
+                $parent,
                 // translators: Launch is a noun.
                 __('Auto Launch', 'extendify-local'),
                 $autoLaunch->slug,
@@ -96,20 +103,23 @@ class AdminPageRouter
             }
 
             // Check for extendify-launch-success as other plugins will not override
-            // this as they intercept the request.
+            // this as they intercept the request. On the site, rewriting sent the
+            // agent's open redirect into wp-admin.
             // phpcs:ignore WordPress.Security.NonceVerification
-            if (isset($_GET['extendify-launch-success'])) {
-                return \admin_url() . $this->getRoute();
+            if (isset($_GET['extendify-launch-success']) && \is_admin()) {
+                return PartnerData::setting('hideSiteAssistant')
+                    ? \add_query_arg('extendify-launch-success', '1', $this->landingUrl())
+                    : $this->landingUrl();
             }
 
             // Special treatment for Yoast to disable their redirect when installing.
             if ($url === \admin_url() . 'admin.php?page=wpseo_installation_successful_free') {
-                return \admin_url() . $this->getRoute();
+                return $this->landingUrl();
             }
 
             // Special treatment for Germanized for WooCommerce to disable their redirect when installing.
             if ($url === \admin_url() . 'admin.php?page=wc-gzd-setup') {
-                return \admin_url() . $this->getRoute();
+                return $this->landingUrl();
             }
 
             return $url;
@@ -119,17 +129,17 @@ class AdminPageRouter
     /**
      * A helper for handling sub menus
      *
+     * @param string   $parent   - The parent menu slug.
      * @param string   $name     - The menu name.
      * @param string   $slug     - The menu slug.
      * @param callable $callback - The callback to render the page.
      *
      * @return void
      */
-    public function addSubMenu($name, $slug, $callback = '')
+    public function addSubMenu($parent, $name, $slug, $callback = '')
     {
         \add_submenu_page(
-            // Uses a "dummy" page for adding pages without a menu.
-            (constant('EXTENDIFY_DEVMODE') ? 'extendify-assist' : 'extendify-page'),
+            $parent,
             $name,
             $name,
             Config::$requiredCapability,
@@ -166,14 +176,15 @@ class AdminPageRouter
     }
 
     /**
-     * Routes pages accordingly
+     * Where Extendify sends the user once Launch is behind them.
      *
      * @return string
      */
-    public function getRoute()
+    public function landingUrl()
     {
-        // This router use to handle more cases but now everyone goes to Assist.
-        return 'admin.php?page=extendify-assist';
+        return PartnerData::setting('hideSiteAssistant')
+            ? \home_url('/')
+            : \admin_url('admin.php?page=extendify-assist');
     }
 
     /**
@@ -208,8 +219,7 @@ class AdminPageRouter
             exit;
         }
 
-        // Otherwise, they go to Assist.
-        \wp_safe_redirect(\admin_url() . $this->getRoute());
+        \wp_safe_redirect($this->landingUrl());
         exit;
     }
 
@@ -329,6 +339,7 @@ class AdminPageRouter
             'products',
             'appointments',
             'events',
+            'courses',
             'donations',
             'multilingual',
             'contact',

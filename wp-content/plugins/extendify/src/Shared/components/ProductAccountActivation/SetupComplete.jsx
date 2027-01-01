@@ -41,10 +41,10 @@ export const SetupComplete = ({ plugins, handleClose }) => {
 			);
 
 	return (
-		<div className="px-16 py-10 flex flex-col items-center justify-center">
+		<div className="px-4 py-6 md:px-16 md:py-10 flex flex-col items-center justify-center">
 			<div className="mb-6">
 				{isRunning ? (
-					<Spinner className="h-10 w-10 text-[#1A5130]" />
+					<Spinner className="m-0 h-10 w-10 text-[#1A5130]" />
 				) : (
 					<SuccessIcon />
 				)}
@@ -67,14 +67,16 @@ export const SetupComplete = ({ plugins, handleClose }) => {
 							className="w-6 h-6 rounded-full shrink-0"
 						/>
 						<span className="text-sm text-gray-900">{plugin.title}</span>
-						{isPending(plugin) ? (
-							<Spinner className="ml-auto h-5 w-5 text-gray-700" />
-						) : (
-							<Icon
-								icon={check}
-								className="ml-auto shrink-0 rounded-full bg-[#1A5130] fill-white"
-							/>
-						)}
+						<div className="ml-auto flex size-6 shrink-0 items-center justify-center">
+							{isPending(plugin) ? (
+								<Spinner className="m-0 size-5 text-gray-700" />
+							) : (
+								<Icon
+									icon={check}
+									className="rounded-full bg-[#1A5130] fill-white"
+								/>
+							)}
+						</div>
 					</div>
 				))}
 			</div>

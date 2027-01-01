@@ -36,12 +36,10 @@ export const SelectedText = ({ loading }) => {
 				<Icon icon={pencil} className="fill-current" />
 			</div>
 			<div>
-				<div
-					className="mb-1 hyphens-auto text-pretty text-gray-800"
-					dangerouslySetInnerHTML={{
-						__html: truncatedText(),
-					}}
-				/>
+				{/* The block arrives flattened to text, so markup here revives what the post escaped. */}
+				<div className="mb-1 hyphens-auto text-pretty text-gray-800">
+					{truncatedText()}
+				</div>
 				<div className="mt-3 flex w-full justify-end">
 					<Button
 						size="compact"

@@ -8,12 +8,12 @@ import { createJSONStorage, devtools, persist } from 'zustand/middleware';
 const { chatHistory } = window.extAgentData;
 
 const state = (set, get) => ({
-	messages: chatHistory?.length ? chatHistory.toReversed() : [],
+	messages: chatHistory?.length ? [...chatHistory].reverse() : [],
 	// API messages, back to the last finished workflow.
 	getCurrentMessages: ({ includeTools = true } = {}) => {
 		const messages = [];
 		let foundUserMessage = false;
-		for (const { type, details } of get().messages.toReversed()) {
+		for (const { type, details } of [...get().messages].reverse()) {
 			const finished = ['completed', 'canceled'].includes(details.status);
 			if (type === 'workflow' && finished) break;
 			if (type === 'workflow-component' && finished) break;
@@ -22,9 +22,8 @@ const state = (set, get) => ({
 			if (type === 'tool' && !('result' in details)) continue;
 			if (type === 'tool' && includeTools) {
 				// buildToolMessages returns [call, result]; push reversed so the
-				// final toReversed() restores call-before-result order.
-				for (const m of buildToolMessages(details).toReversed())
-					messages.push(m);
+				// final reverse() restores call-before-result order.
+				for (const m of buildToolMessages(details).reverse()) messages.push(m);
 			}
 			// This prevents a loop of assistant messages from being at the end
 			if (type === 'message' && details.role === 'user') {
@@ -33,7 +32,7 @@ const state = (set, get) => ({
 			if (type === 'message' && !foundUserMessage) continue;
 			if (type === 'message') messages.push(details);
 		}
-		return messages.toReversed();
+		return messages.reverse();
 	},
 	// Most recent consecutive runs — another workflow in between resets the
 	// memory.
@@ -87,7 +86,7 @@ const state = (set, get) => ({
 				// { id: 1, type: message, details: { role: 'user', content: 'Hello' } }
 				// { id: 2, type: message, details: { role: 'assistant', content: 'Hi there!' } }
 				// { id: 3, type: workflow, details: { name: 'Workflow 1' } }
-				messages: [...state.messages.toSpliced(0, max), next],
+				messages: [...state.messages.slice(max), next],
 			};
 		});
 		// A real message supersedes any in-flight progress status.

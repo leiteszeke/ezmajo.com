@@ -1,20 +1,17 @@
-import { safeParseJson } from '@shared/lib/parsing';
+import { availableNotifications } from './available';
 import { ignoresDismissal } from './slots';
 import { useNotificationsStore } from './state';
 
-const notificationsOnThisPage = () =>
-	safeParseJson(window.extSharedData?.notifications, []);
-
-export const notificationFor = (
+export const notificationsIn = (
 	slot,
-	notifications = notificationsOnThisPage(),
-) => {
+	notifications = availableNotifications(),
+) => notifications.filter((item) => (item?.slots ?? []).includes(slot));
+
+export const notificationFor = (slot, notifications) => {
 	const { isDismissedBanner } = useNotificationsStore.getState();
 	return (
-		notifications.find(
-			(item) =>
-				(item?.slots ?? []).includes(slot) &&
-				(ignoresDismissal(slot) || !isDismissedBanner(item.slug)),
+		notificationsIn(slot, notifications).find(
+			(item) => ignoresDismissal(slot, item) || !isDismissedBanner(item.slug),
 		) ?? null
 	);
 };

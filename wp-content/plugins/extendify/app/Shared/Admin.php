@@ -12,16 +12,17 @@ use Extendify\Config;
 use Extendify\PartnerData;
 use Extendify\Notifications\Availability;
 use Extendify\Shared\Controllers\UserSelectionController;
-use Extendify\Shared\DataProvider\NotificationData;
 use Extendify\Shared\DataProvider\ResourceData;
 use Extendify\Shared\Services\AdminMenuList;
 use Extendify\Shared\Services\ApexDomain\ApexDomain;
 use Extendify\Shared\Services\Escaper;
 use Extendify\Shared\Services\PluginDependencies\SimplyBook;
 use Extendify\Shared\Services\PluginsActivation\Imagify as ImagifyActivation;
+use Extendify\Shared\Services\PluginsActivation\LovedByAI as LovedByAIActivation;
 use Extendify\Shared\Services\PluginsActivation\Metricool as MetricoolActivation;
 use Extendify\Shared\Services\PluginsActivation\SimplyBook as SimplyBookActivation;
 use Extendify\Shared\Services\PluginsActivation\TranslatePress as TranslatePressActivation;
+use Extendify\Shared\Services\PluginsActivation\Weglot as WeglotActivation;
 use Extendify\Shared\Services\SiteImages;
 use Extendify\SiteSettings;
 use Extendify\Shared\Controllers\ImageGenerationController;
@@ -58,6 +59,10 @@ class Admin
      */
     public function loadGlobalScripts()
     {
+        if (!\apply_filters('extendify_load_shared_scripts', true)) {
+            return;
+        }
+
         \wp_enqueue_media();
 
         $this->updateUserMeta();
@@ -163,9 +168,11 @@ class Admin
 
         $activations = [
             ImagifyActivation::class,
+            LovedByAIActivation::class,
             MetricoolActivation::class,
             SimplyBookActivation::class,
             TranslatePressActivation::class,
+            WeglotActivation::class,
         ];
 
         $productActivationPlugins = array_map(function ($plugin) use ($activations) {
@@ -239,9 +246,7 @@ class Admin
                 'partnerName' => \esc_attr(PartnerData::$name),
                 'launchDataLegacy' => \wp_json_encode((UserSelectionController::get()->get_data() ?? [])),
                 'resourceData' => \wp_json_encode((new ResourceData())->getData()),
-                'notifications' => \wp_json_encode(
-                    Availability::available(NotificationData::get())
-                ),
+                'notifications' => \wp_json_encode(Availability::now()),
                 'notificationState' => \get_user_meta(
                     \get_current_user_id(),
                     'extendify_notification_state',
@@ -249,6 +254,11 @@ class Admin
                 ) ?: ['cards' => []],
                 'showAIConsent' => isset($partnerData['showAIConsent']) ? (bool) $partnerData['showAIConsent'] : false,
                 'showChat' => (bool) (PartnerData::setting('showChat') || constant('EXTENDIFY_DEVMODE')),
+                'hideHelpCenter' => (bool) PartnerData::setting('hideHelpCenter'),
+                'hideSiteAssistant' => (bool) PartnerData::setting('hideSiteAssistant'),
+                'showAgentReportIssue' => (bool) (
+                    !PartnerData::setting('hideAgentReportIssue') || constant('EXTENDIFY_DEVMODE')
+                ),
                 'useAgentOnboarding' => (bool) (
                     PartnerData::setting('useAgentOnboarding') ||
                     Config::preview('agent-onboarding') ||

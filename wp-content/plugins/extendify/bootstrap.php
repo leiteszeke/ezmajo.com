@@ -9,6 +9,11 @@ defined('ABSPATH') || die('No direct access.');
 use Extendify\AdminPageRouter;
 use Extendify\Assist\Admin as AssistAdmin;
 use Extendify\Agent\Admin as AgentAdmin;
+use Extendify\AgentX\Admin as AgentXAdmin;
+use Extendify\AgentX\CoursePrice;
+use Extendify\AgentX\PluginFacts;
+use Extendify\AgentX\SectionEdges;
+use Extendify\AgentX\ThemeFixes;
 use Extendify\ComingSoon\Frontend as ComingSoonFrontend;
 use Extendify\Config;
 use Extendify\Draft\Admin as DraftAdmin;
@@ -45,6 +50,7 @@ use Extendify\Shared\Services\Import\ImagesImporter;
 use Extendify\Shared\Services\PluginRedirectDisabler;
 use Extendify\Shared\Services\PluginsActivation\SimplyBook;
 use Extendify\Shared\Services\VersionMigrator;
+use Extendify\Shared\Services\WeglotProject;
 use Extendify\SiteVisibility;
 
 if (!defined('EXTENDIFY_REQUIRED_CAPABILITY')) {
@@ -64,6 +70,10 @@ if (is_readable(EXTENDIFY_PATH . 'vendor/autoload.php')) {
 }
 
 // Registered after the autoloader — these callbacks reference classes it loads.
+// Priority 1 runs before WordPress prints any enqueued script.
+add_action('wp_head', [\Extendify\Constants::class, 'printOverriddenHosts'], 1);
+add_action('admin_print_scripts', [\Extendify\Constants::class, 'printOverriddenHosts'], 1);
+
 add_filter('http_request_args', function ($args, $url) {
     $extendifyHosts = array_filter(array_map(function ($host) {
         return wp_parse_url($host, PHP_URL_HOST);
@@ -121,6 +131,12 @@ if (!defined('EXTENDIFY_IS_THEME_EXTENDABLE')) {
     // Keeps our design variation names registered so global styles can hold them.
     BlockStyleVariations::register();
 
+    // A section's edges the agent turned off stay off for visitors, whom the capability gate turns away.
+    SectionEdges::register();
+
+    // Visitors see these theme bugs too, so this sits outside the capability gate.
+    ThemeFixes::register();
+
     // Their registration callback comes in unauthenticated, so this cannot sit behind the capability gate.
     SimplyBook::register();
 
@@ -135,6 +151,12 @@ if (!defined('EXTENDIFY_IS_THEME_EXTENDABLE')) {
     if (!PartnerData::setting('deactivated')) {
         ResourceData::scheduleCache();
         NotificationData::scheduleCache();
+        // wp-cron runs with no user logged in, so the capability gate would drop this hook.
+        PluginFacts::watch();
+        // An MCP client's course writes arrive before its token logs a user in.
+        CoursePrice::register();
+        // Weglot registers no abilities until a site opts in.
+        WeglotProject::register();
     }
 
     // A token request carries no session and would fail the capability check.
@@ -181,8 +203,21 @@ if (!defined('EXTENDIFY_IS_THEME_EXTENDABLE')) {
         return;
     }
 
+    $extendifyShowAgent = constant('EXTENDIFY_IS_THEME_EXTENDABLE')
+        && Config::$launchCompleted
+        && (PartnerData::setting('showAIAgents') || Config::preview('ai-agent'));
+
+    // True when the AI Agent is actually loaded this request — the gate
+    // above, or dev mode (so it can be exercised locally). Quick Edit and
+    // the simple toolbar both build on the Agent, so they share this
+    // decision rather than gating themselves independently.
+    $extendifyLoadAgent = $extendifyShowAgent || constant('EXTENDIFY_DEVMODE');
+
+    $extendifyLoadAgentX = $extendifyLoadAgent && (PartnerData::setting('useAgentX') || Config::preview('agentx'));
+
     // This class handles the admin pages required for the plugin.
     new AdminPageRouter();
+
     new PluginRedirectDisabler();
 
     // This class will handle loading  page creator assets.
@@ -209,17 +244,7 @@ if (!defined('EXTENDIFY_IS_THEME_EXTENDABLE')) {
         new AssistAdmin();
     }
 
-    $extendifyShowAgent = constant('EXTENDIFY_IS_THEME_EXTENDABLE')
-        && Config::$launchCompleted
-        && (PartnerData::setting('showAIAgents') || Config::preview('ai-agent'));
-
-    // True when the AI Agent is actually loaded this request — the gate
-    // above, or dev mode (so it can be exercised locally). Quick Edit and
-    // the simple toolbar both build on the Agent, so they share this
-    // decision rather than gating themselves independently.
-    $extendifyLoadAgent = $extendifyShowAgent || constant('EXTENDIFY_DEVMODE');
-
-    if (!$extendifyShowAgent) {
+    if (!$extendifyShowAgent && !PartnerData::setting('hideHelpCenter')) {
         new HelpCenterAdmin();
     }
 
@@ -232,6 +257,12 @@ if (!defined('EXTENDIFY_IS_THEME_EXTENDABLE')) {
 
     if (PartnerData::setting('showDraft') || constant('EXTENDIFY_DEVMODE')) {
         new DraftAdmin();
+    }
+
+    // Quick Edit and the toolbar drive the current Agent, so they stay off.
+    if ($extendifyLoadAgentX) {
+        new AgentXAdmin();
+        return;
     }
 
     if ($extendifyLoadAgent) {

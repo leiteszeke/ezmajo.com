@@ -2,16 +2,24 @@ import { handleDesignBuild } from '@auto-launch/fetchers/get-design-build';
 import { handleHome } from '@auto-launch/fetchers/get-home';
 import { handleSiteImages } from '@auto-launch/fetchers/get-images';
 import { handleLaunchDecisions } from '@auto-launch/fetchers/get-launch-decisions';
-import { handleSiteLogo } from '@auto-launch/fetchers/get-logo';
+import {
+	handleFallbackSiteIcon,
+	handleSiteLogo,
+} from '@auto-launch/fetchers/get-logo';
 import { handlePages } from '@auto-launch/fetchers/get-pages';
 import { handleSitePlugins } from '@auto-launch/fetchers/get-plugins';
 import { handleSiteProfile } from '@auto-launch/fetchers/get-profile';
 import { handleSiteStrings } from '@auto-launch/fetchers/get-strings';
 import { handleSiteStyle } from '@auto-launch/fetchers/get-style';
 import {
+	businessInfoOf,
+	headerPhoneOf,
+} from '@auto-launch/functions/business-info';
+import {
 	installFontFamilies,
 	mergeFontsIntoVariation,
 } from '@auto-launch/functions/fonts';
+import { emptyFailedFormSections } from '@auto-launch/functions/form-sections';
 import { apiFetchWithTimeout, setStatus } from '@auto-launch/functions/helpers';
 import { checkIn } from '@auto-launch/functions/insights';
 import {
@@ -25,11 +33,16 @@ import {
 	createNavigation,
 	injectNavExtras,
 	injectWooCommerceIcons,
+	stripNavigation,
+	stripSocialLinks,
+	stripWooCommerceIcons,
+	updateMobileMenuNav,
 	updateNavAttributes,
 } from '@auto-launch/functions/nav';
 import {
 	addImprintPage,
 	createWpPages,
+	getCoursesPage,
 	getPagesToCreate,
 	isBlogPage,
 	PLUGIN_OWNED_PAGES,
@@ -38,12 +51,15 @@ import {
 } from '@auto-launch/functions/pages';
 import { generatePageContent } from '@auto-launch/functions/patterns';
 import {
+	activatePlaceholderDependencies,
+	addSecondLanguage,
 	alreadyActive,
 	ensurePluginsActive,
 	getActivePlugins,
 	replacePlaceholderPatterns,
 	reportFailedDependencies,
 	reportInactivePlugins,
+	siteWants,
 } from '@auto-launch/functions/plugins';
 import {
 	postLaunchFunctions,
@@ -58,6 +74,7 @@ import {
 import { computeVibeAdjustments } from '@auto-launch/functions/vibes';
 import {
 	createBlogSampleData,
+	getMobileMenu,
 	getOption,
 	getPageById,
 	storeSiteImages,
@@ -74,6 +91,7 @@ import { __ } from '@wordpress/i18n';
 import useSWRImmutable from 'swr/immutable';
 
 const { homeUrl, showImprint, wpLanguage } = window.extSharedData;
+const MAX_FINAL_PHASE_ATTEMPTS = 3;
 
 // TODO: I think a good strategy is "if something fails, try to refetch some state"
 
@@ -82,6 +100,8 @@ export const useCreateSite = () => {
 		useLaunchDataStore();
 	const { setUserGaveConsent } = useAIConsentStore();
 	const homeStretch = useRef(false);
+	const finalPhaseFailures = useRef(0);
+	const postLaunchRan = useRef(false);
 	const [warnOnReload, setWarnOnReload] = useState(!needToStall());
 	const [done, setDone] = useState(false);
 
@@ -174,7 +194,7 @@ export const useCreateSite = () => {
 	);
 
 	// needs: siteProfile
-	// provides: aiHeaders: [], aiBlogTitles: []
+	// provides: aiHeaders: [], aiBlogTitles: [], tagline
 	useRunStep(
 		'siteStrings',
 		() => {
@@ -263,15 +283,19 @@ export const useCreateSite = () => {
 			);
 			return ok ? data : null;
 		},
-		async ({ siteProfile, sitePlugins, siteStyle }) => {
+		async ({ siteProfile, sitePlugins, siteStyle, tagline, designBuild }) => {
 			checkIn({ stage: 'set_general', siteProfile, sitePlugins, siteStyle });
 
-			const { title } = siteProfile;
 			// translators: this is for a action log UI. Keep it short
 			addStatusMessage(launchStrings().statusAdmin);
 			await updateOption('permalink_structure', '/%postname%/');
 			setUserGaveConsent(true);
+			const { title } = siteProfile;
 			if (title) await updateOption('blogname', title);
+			if (tagline) {
+				await updateOption('blogdescription', tagline).catch(() => null);
+			}
+			await handleFallbackSiteIcon({ siteProfile, designBuild });
 		},
 	);
 
@@ -325,6 +349,7 @@ export const useCreateSite = () => {
 				structure === 'single-page' &&
 				Boolean(builtHome?.fullPage && builtHome.patterns?.length) &&
 				Boolean(designBuild?.pages?.length);
+			const skipSampleContent = designBuild?.sampleContent === false;
 			const imageUrls = siteImageUrls(siteImages);
 			const intendedPlugins = (sitePlugins ?? []).map(
 				({ wordpressSlug }) => wordpressSlug,
@@ -366,6 +391,7 @@ export const useCreateSite = () => {
 
 			// navigation menu
 			addStatusMessage(launchStrings().statusNavigation);
+			const mobileMenuPartPromise = getMobileMenu().catch(() => null);
 			const { id: headerNavId } = await createNavigation({
 				title: __('Header Navigation', 'extendify-local'),
 				slug: 'site-navigation',
@@ -373,23 +399,41 @@ export const useCreateSite = () => {
 			let headerCode = updateNavAttributes(home.headerCode || '', {
 				ref: headerNavId,
 			});
-			headerCode = injectNavExtras(headerCode, launchDecisions);
+			let extrasPartContent;
+			({ headerCode, extrasPartContent } = injectNavExtras(
+				headerCode,
+				launchDecisions,
+			));
 			// remove the header navigation from the landing page
 			if (objective === 'landing-page') {
 				// translators: this is for a action log UI. Keep it short
 				addStatusMessage(launchStrings().statusLanding);
-				const social =
-					/<!--\s*wp:social-links\b[^>]*>.*?<!--\s*\/wp:social-links\s*-->/gis;
-				headerCode = headerCode
-					.replace(/<!--\s*wp:navigation\b[^>]*.*\/-->/gis, '')
-					.replace(social, '');
+				headerCode = stripSocialLinks(stripNavigation(headerCode));
+				if (extrasPartContent) {
+					extrasPartContent = stripSocialLinks(extrasPartContent);
+				}
 			}
-			headerCode = headerCode.replaceAll(
-				'206-555-0100',
-				(typeof siteProfile.phoneNumber === 'string' &&
-					siteProfile.phoneNumber) ||
-					// translators: Use a number that is appropriate for the locale. It does not need to be this exact number. This is a placeholder phone number. For example, in pt_BR you could use (11) 91234-5678.
-					__('206-555-0100', 'extendify-local'),
+			const mobileMenuPart = await mobileMenuPartPromise;
+			const mobileMenuCode = updateMobileMenuNav(mobileMenuPart?.content?.raw, {
+				ref: headerNavId,
+				objective,
+			});
+			const phone =
+				headerPhoneOf(siteProfile.phoneNumber) ||
+				// translators: Use a number that is appropriate for the locale. It does not need to be this exact number. This is a placeholder phone number. For example, in pt_BR you could use (11) 91234-5678.
+				__('206-555-0100', 'extendify-local');
+			const shown =
+				headerCode.includes('206-555-0100') ||
+				extrasPartContent?.includes('206-555-0100')
+					? phone
+					: '';
+			headerCode = headerCode.replaceAll('206-555-0100', phone);
+			if (extrasPartContent) {
+				extrasPartContent = extrasPartContent.replaceAll('206-555-0100', phone);
+			}
+			await updateOption(
+				'extendify_business_info',
+				businessInfoOf(siteProfile, { shown }),
 			);
 			checkIn({ stage: 'set_navigation' });
 
@@ -428,6 +472,31 @@ export const useCreateSite = () => {
 			}
 
 			const activePlugins = await getActivePlugins();
+			const secondLanguage = data.urlParams?.multilingual;
+			// Weglot's project takes seconds to create; it runs alongside the page builds.
+			const weglotConnected = alreadyActive(activePlugins, 'weglot')
+				? apiFetchWithTimeout(
+						{
+							path: '/extendify/v1/auto-launch/weglot-project',
+							method: 'POST',
+							data: {
+								targetLocale:
+									typeof secondLanguage === 'string'
+										? secondLanguage
+										: undefined,
+							},
+						},
+						60000,
+					)
+						.then((res) => res?.connected)
+						.catch(() => false)
+				: null;
+			const wants = siteWants({ siteProfile, sitePlugins });
+			const storeReady =
+				wants.store && alreadyActive(activePlugins, 'woocommerce');
+			const coursesReady =
+				wants.courses &&
+				alreadyActive(activePlugins, 'learning-management-system');
 			// Keep plugin pages in the nav but skip creating the page itself.
 			const reservedSlugs = new Set(
 				PLUGIN_OWNED_PAGES.filter(
@@ -446,8 +515,11 @@ export const useCreateSite = () => {
 			// Run these one page at a time so we don't end up
 			// with duplicate dependency issues
 			checkIn({ stage: 'replace_placeholder_patterns' });
+			await activatePlaceholderDependencies(pagesToActuallyCreate);
 			for (const page of pagesToActuallyCreate) {
-				const patterns = await replacePlaceholderPatterns(page.patterns);
+				const patterns = emptyFailedFormSections(
+					await replacePlaceholderPatterns(page.patterns),
+				);
 				const updatedPage = { ...page, patterns };
 				pagesReplaced.push(updatedPage);
 			}
@@ -476,7 +548,7 @@ export const useCreateSite = () => {
 			const blogPattern = home?.patterns?.find((pattern) =>
 				pattern.patternTypes.includes('blog-section'),
 			);
-			if (siteProfile.blog || blogPattern) {
+			if (!skipSampleContent && (siteProfile.blog || blogPattern)) {
 				checkIn({ stage: 'create_blog_sample_data' });
 				// translators: this is for a action log UI. Keep it short
 				addStatusMessage(launchStrings().statusBlog);
@@ -497,26 +569,73 @@ export const useCreateSite = () => {
 				imprint = await addImprintPage({ siteStyle }).catch(() => null);
 			}
 
-			const pluginPages = [];
-			if (alreadyActive(activePlugins, 'woocommerce')) {
-				checkIn({ stage: 'import_woocommerce_products' });
-				addStatusMessage(
-					// translators: this is for a action log UI. Keep it short
-					launchStrings().statusStore,
-				);
+			if (weglotConnected) {
+				checkIn({
+					stage: (await weglotConnected) ? 'weglot_connected' : 'weglot_failed',
+				});
+			}
+			if (typeof secondLanguage === 'string') {
+				if (alreadyActive(activePlugins, 'translatepress-multilingual')) {
+					const added = await addSecondLanguage(secondLanguage);
+					checkIn({
+						stage: added ? 'second_language_added' : 'second_language_failed',
+					});
+				}
+				setData('urlParams', {
+					...useLaunchDataStore.getState().urlParams,
+					multilingual: undefined,
+				});
+			}
+
+			if (storeReady || coursesReady) {
+				// Before the imports, which ask for prices in the store's currency.
 				await apiFetchWithTimeout({
-					path: '/extendify/v1/auto-launch/import-woocommerce',
+					path: '/extendify/v1/auto-launch/store-defaults',
+					method: 'POST',
 				}).catch(() => null);
+			}
+
+			const pluginPages = [];
+			if (storeReady) {
+				if (!skipSampleContent) {
+					checkIn({ stage: 'import_woocommerce_products' });
+					addStatusMessage(
+						// translators: this is for a action log UI. Keep it short
+						launchStrings().statusStore,
+					);
+					await apiFetchWithTimeout({
+						path: '/extendify/v1/auto-launch/import-woocommerce',
+					}).catch(() => null);
+				}
 				const id = await getOption('woocommerce_shop_page_id');
 				const shopPage = id ? await getPageById(id) : null;
 				if (shopPage) pluginPages.push(shopPage);
 			}
-			if (alreadyActive(activePlugins, 'the-events-calendar')) {
+			if (wants.events && alreadyActive(activePlugins, 'the-events-calendar')) {
 				pluginPages.push({
 					title: { rendered: __('Events', 'extendify-local') },
 					slug: 'events',
 					link: `${homeUrl}/events`,
 				});
+			}
+			if (coursesReady) {
+				await apiFetchWithTimeout({
+					path: '/extendify/v1/auto-launch/enable-masteriyo-woo-integration',
+					method: 'POST',
+				}).catch(() => null);
+				if (!skipSampleContent) {
+					checkIn({ stage: 'import_masteriyo_courses' });
+					addStatusMessage(launchStrings().statusCourses);
+					await apiFetchWithTimeout(
+						{
+							path: '/extendify/v1/auto-launch/import-masteriyo-courses',
+							method: 'POST',
+						},
+						60000,
+					).catch(() => null);
+				}
+				const coursesPage = await getCoursesPage();
+				if (coursesPage) pluginPages.push(coursesPage);
 			}
 
 			// The design's page list omits the posts page like it omits shop, so the
@@ -525,7 +644,11 @@ export const useCreateSite = () => {
 
 			// Adding pages to the nav
 			checkIn({ stage: 'set_page_links' });
-			let linksResult = { wpPages: createdPagesWP, headerCode };
+			let linksResult = {
+				wpPages: createdPagesWP,
+				headerCode,
+				extrasPartContent,
+			};
 			if (!isSinglePageDesign) {
 				linksResult =
 					structure === 'single-page'
@@ -534,19 +657,34 @@ export const useCreateSite = () => {
 								customPages,
 								{
 									objective,
-									activePlugins,
+									pluginPageSlugs: pluginPages
+										.filter((page) => !isBlogPage(page))
+										.map(({ slug }) => slug),
 									landingPageCTALink: siteProfile.landingPageCTALink,
 								},
 								headerCode,
+								extrasPartContent,
 							)
-						: await updateButtonLinks(createdPagesWP, pluginPages, headerCode);
+						: await updateButtonLinks(
+								createdPagesWP,
+								pluginPages,
+								headerCode,
+								extrasPartContent,
+							);
 			}
 			const pagesWithLinksUpdated = linksResult.wpPages;
 			headerCode = linksResult.headerCode;
-			if (alreadyActive(activePlugins, 'woocommerce')) {
-				headerCode = injectWooCommerceIcons(headerCode);
-			}
+			extrasPartContent = linksResult.extrasPartContent;
+			headerCode = storeReady
+				? injectWooCommerceIcons(headerCode)
+				: stripWooCommerceIcons(headerCode);
 			await updateTemplatePart('extendable/header', headerCode);
+			if (extrasPartContent !== null) {
+				await updateTemplatePart('extendable/header-extras', extrasPartContent);
+			}
+			if (mobileMenuCode !== null) {
+				await updateTemplatePart('extendable/mobile-menu', mobileMenuCode);
+			}
 			const footerNavPages = [];
 			if (footerNavId && imprint?.title) {
 				const { originalSlug, title } = imprint;
@@ -606,6 +744,7 @@ export const useCreateSite = () => {
 			checkIn({ stage: 'final_steps' });
 			await setThemeRenderingMode('template-locked');
 			await postLaunchFunctions();
+			postLaunchRan.current = true;
 			if (imageUrls.length) {
 				await storeSiteImages(siteImages).catch(() => null);
 			}
@@ -618,15 +757,24 @@ export const useCreateSite = () => {
 			]);
 			setWarnOnReload(false);
 			setDone(true);
-		})().catch((error) => {
+		})().catch(async (error) => {
 			console.error(error);
 			digest({
 				error,
 				details: { source: 'auto-launch', caller: 'create-site' },
 			});
-			// if we error here we can try again by resetting the home stretch and stalling again to refetch data
+			finalPhaseFailures.current += 1;
+			if (finalPhaseFailures.current >= MAX_FINAL_PHASE_ATTEMPTS) {
+				// Each retry creates the pages again, so land on what was built.
+				// Without post-launch the site stays unlaunched and the agent never loads.
+				if (!postLaunchRan.current) {
+					await postLaunchFunctions().catch(() => null);
+				}
+				setWarnOnReload(false);
+				setDone(true);
+				return;
+			}
 			homeStretch.current = false;
-			needToStall(true);
 			setErrorMessage(launchStrings().errorFinalSteps);
 		});
 	}, [data, needToStall, setUserGaveConsent]);

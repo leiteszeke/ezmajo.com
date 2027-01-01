@@ -7,7 +7,7 @@
  * Plugin URI:        https://extendify.com/?utm_source=wp-plugins&utm_campaign=plugin-uri&utm_medium=wp-dash
  * Author:            Extendify
  * Author URI:        https://extendify.com/?utm_source=wp-plugins&utm_campaign=author-uri&utm_medium=wp-dash
- * Version:           3.2.3
+ * Version:           3.3.7
  * Requires at least: 6.5
  * Requires PHP:      7.0
  * License:           GPL-2.0-or-later
@@ -127,21 +127,23 @@ if (!class_exists('ExtendifySdk') && !class_exists('Extendify')) :
         }
 
         $partnerData = get_option('extendify_partner_data_v2', []);
-        if (!$user->has_cap('manage_options') || empty($partnerData)) {
+        if (!$user->has_cap('manage_options') || empty($partnerData) || !empty($partnerData['hideSiteAssistant'])) {
             return $redirectTo;
         }
 
         return \admin_url() . 'admin.php?page=extendify-assist';
     }, 10, 3);
 
-    // Redirect to a safe place if the user doesn't have access.
-    add_action('admin_page_access_denied', function () {
+    $extendifyRedirectRefusedPage = function () {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         if (isset($_GET['page']) && strpos(sanitize_text_field(wp_unslash($_GET['page'])), 'extendify') !== false) {
             wp_safe_redirect(admin_url());
             exit;
         }
-    });
+    };
+    add_action('admin_page_access_denied', $extendifyRedirectRefusedPage);
+    // WP 7.2+ answers an unregistered page with a 404 before checking access.
+    add_action('wp_admin_page_not_found', $extendifyRedirectRefusedPage);
 
     // Clean up the site profile if being accessed
     add_filter('option_extendify_site_profile', function ($value) {

@@ -2,6 +2,7 @@ import { useGlobalStore } from '@agent/state/global';
 import { useTourStore } from '@agent/state/tours';
 import tours from '@agent/tours/tours';
 import { Dialog } from '@headlessui/react';
+import { sameSiteHref } from '@shared/lib/safe-href';
 import { Button, Spinner } from '@wordpress/components';
 import {
 	useCallback,
@@ -141,13 +142,13 @@ export const GuidedTour = () => {
 		// if the tour has a start from url, redirect there
 		if (!settings?.startFrom) return;
 		if (onTourPage()) return;
+		const to = sameSiteHref(settings.startFrom[0]);
+		if (!to) return;
 		setRedirecting(true);
 		queueTourForRedirect(currentTour.id);
 		closeCurrentTour('redirected');
-		window.location.assign(settings?.startFrom[0]);
-		if (
-			window.location.href.split('#')[0] === settings.startFrom[0].split('#')[0]
-		) {
+		window.location.assign(to);
+		if (window.location.href.split('#')[0] === to.split('#')[0]) {
 			// Reload if hash is the only difference
 			window.location.reload();
 		}

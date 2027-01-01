@@ -8,6 +8,9 @@ namespace Extendify\ComingSoon;
 
 defined('ABSPATH') || die('No direct access.');
 
+use Extendify\Mcp\Availability;
+use Extendify\Mcp\OAuth\Metadata;
+
 /**
  * This class serves the Coming Soon page in place of any front-end request.
  *
@@ -50,7 +53,8 @@ class Frontend
     public function __construct()
     {
         // Feeds and robots.txt reach template_redirect before core dispatches them.
-        \add_action('template_redirect', [$this, 'maybeRender']);
+        // Core's canonical redirect runs at 10 and answers with the hidden page's slug.
+        \add_action('template_redirect', [$this, 'maybeRender'], PHP_INT_MIN);
         \add_action('admin_init', [$this, 'maybeBlockAjax']);
         \add_filter('rest_authentication_errors', [$this, 'guardServedRest']);
         \add_filter('rest_index', [$this, 'maybeTrimRestIndex']);
@@ -87,6 +91,9 @@ class Frontend
      */
     public function maybeBlockRest($result, $server, $request)
     {
+        // Otherwise the REST calls an open route such as mcp makes get the 503 too.
+        \remove_filter('rest_pre_dispatch', [$this, 'maybeBlockRest'], 10);
+
         if ($this->isOpenRoute($request->get_route())) {
             return $result;
         }
@@ -118,7 +125,8 @@ class Frontend
             }
         }
 
-        return false;
+        // A site not offering connections keeps even its sign-in routes behind the 503.
+        return Metadata::isPublicRoute($route) && Availability::live();
     }
 
     /**
@@ -175,7 +183,7 @@ class Frontend
      */
     public function maybeBlockClosedScripts()
     {
-        if (!in_array($this->currentScript(), self::CLOSED_SCRIPTS, true)) {
+        if (!in_array(basename($this->serverValue('SCRIPT_NAME')), self::CLOSED_SCRIPTS, true)) {
             return;
         }
 
@@ -188,17 +196,16 @@ class Frontend
     }
 
     /**
-     * The PHP file handling this request.
-     *
+     * @param string $key A request field of $_SERVER.
      * @return string
      */
-    private function currentScript()
+    private function serverValue($key)
     {
-        if (!isset($_SERVER['SCRIPT_NAME'])) {
+        if (!isset($_SERVER[$key])) {
             return '';
         }
 
-        return basename(\sanitize_text_field(\wp_unslash($_SERVER['SCRIPT_NAME'])));
+        return \sanitize_text_field(\wp_unslash($_SERVER[$key]));
     }
 
     /**
@@ -208,11 +215,38 @@ class Frontend
      */
     public function maybeRender()
     {
+        $this->maybeRefuseRootDiscovery();
+
         // 503 keeps search engines from indexing the placeholder as the site.
         \status_header(503);
         \nocache_headers();
         $this->pageContent();
         exit;
+    }
+
+    /**
+     * Answers root discovery with a bare 404 while assistants can connect.
+     *
+     * MCP clients skip a 4xx here but abandon the connection on the Coming Soon 503.
+     * The theme's own 404 would show the site's header and menus.
+     *
+     * @return void
+     */
+    public function maybeRefuseRootDiscovery()
+    {
+        $path = (string) \wp_parse_url($this->serverValue('REQUEST_URI'), PHP_URL_PATH);
+        $segments = explode('/', trim($path, '/'));
+        if ($segments[0] !== '.well-known' || !in_array($segments[1] ?? '', Metadata::DOCUMENTS, true)) {
+            return;
+        }
+
+        // A site not offering connections answers nothing but the Coming Soon page.
+        if (!Availability::live()) {
+            return;
+        }
+
+        \nocache_headers();
+        \wp_die('', '', ['response' => 404]);
     }
 
     /**

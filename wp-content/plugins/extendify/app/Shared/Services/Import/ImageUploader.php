@@ -86,12 +86,12 @@ class ImageUploader
 
         $imageHeadersInformation = wp_remote_retrieve_headers(wp_safe_remote_head($image));
 
-        if (!empty($imageHeadersInformation)) {
-            $headers = $imageHeadersInformation->getAll();
-            $fileMimeType = $headers['content-type'];
-        } else {
-            $fileMimeType = wp_get_image_mime($image);
+        // Empty when the safe HEAD refused an internal address; nothing else may fetch it.
+        if (empty($imageHeadersInformation)) {
+            return new \WP_Error(2005, 'The image could not be reached.');
         }
+
+        $fileMimeType = $imageHeadersInformation->getAll()['content-type'] ?? '';
 
         if (!array_key_exists($fileMimeType, $this->mimes)) {
             return new \WP_Error(2002, 'File type is not allowed.');

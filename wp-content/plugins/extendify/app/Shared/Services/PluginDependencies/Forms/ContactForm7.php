@@ -34,7 +34,7 @@ class ContactForm7
     public static function create($code, $template, $newCode)
     {
         // Currently we only support the simple template.
-        if ($template !== 'simple' || !preg_match('/-- wp:contact-form-7/m', $newCode)) {
+        if ($template !== 'simple' || !has_block('contact-form-7/contact-form-selector', $newCode)) {
             return $code;
         }
 

@@ -1,4 +1,6 @@
-const SOCIAL_SERVICES = ['facebook', 'instagram', 'x', 'tiktok'];
+import { socialProfilesShape } from '@auto-launch/fetchers/shape';
+
+const SOCIAL_SERVICES = Object.keys(socialProfilesShape.shape);
 
 const SOCIAL_LINK_RE = /<!--\s*wp:social-link\s+(\{[^}]*\})\s*\/-->/g;
 const SOCIAL_LINKS_BLOCK_RE =

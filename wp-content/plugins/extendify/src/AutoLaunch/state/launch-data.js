@@ -16,7 +16,12 @@ import { siteImageUrls } from '@shared/lib/site-images';
 import { safeLocalStorage } from '@shared/state/safe-local-storage';
 import { create } from 'zustand';
 import { createJSONStorage, devtools, persist } from 'zustand/middleware';
-import { overrideWithUrlParams, urlParams, urlParamsShape } from './url-params';
+import {
+	overrideWithUrlParams,
+	storedUrlParamsShape,
+	urlParams,
+	withoutEmptyValues,
+} from './url-params';
 
 const shapeToKeyValue = (shape) => {
 	return Object.fromEntries(
@@ -102,7 +107,7 @@ const state = (set, get) => ({
 const isValidKey = (key) => Object.keys(initialState).includes(key);
 
 const keySchemas = {
-	urlParams: urlParamsShape,
+	urlParams: storedUrlParamsShape,
 	siteProfile: getProfileShape,
 	launchDecisions: getLaunchDecisionsShape,
 	...Object.fromEntries(
@@ -136,9 +141,12 @@ export const useLaunchDataStore = create(
 						return [key, result.success ? result.data : undefined];
 					}),
 			);
-			// Merge in the url params
-			const { title, description, go, ...urlParamsMapped } =
-				overrideWithUrlParams(urlParams);
+			const fromUrl = overrideWithUrlParams(urlParams);
+			// The pre-build update reload arrives with no url params.
+			const link = Object.keys(fromUrl).length
+				? fromUrl
+				: withoutEmptyValues(validated.urlParams ?? {});
+			const { title, description, go, ...urlParamsMapped } = link;
 
 			return {
 				...current,
@@ -158,6 +166,9 @@ export const useLaunchDataStore = create(
 					description,
 					go,
 					...urlParamsMapped,
+					// A new link without a locale keeps the saved one.
+					multilingual:
+						urlParams.multilingual ?? persisted.urlParams?.multilingual,
 				},
 			};
 		},

@@ -9,6 +9,7 @@ namespace Extendify\Launch\Controllers;
 defined('ABSPATH') || die('No direct access.');
 
 use Extendify\Shared\DataProvider\ResourceData;
+use Extendify\Shared\Services\OnboardingOptions;
 use Extendify\Shared\Services\Sanitizer;
 
 /**
@@ -25,8 +26,11 @@ class WPController
      */
     public static function updateOption($request)
     {
-        // TODO: Move unprefixed updates to the server, or create an allowlist.
         $params = $request->get_json_params();
+        if (!OnboardingOptions::allowed($params['option'] ?? null)) {
+            return OnboardingOptions::refusal();
+        }
+
         \update_option($params['option'], Sanitizer::sanitizeUnknown($params['value']));
 
         return new \WP_REST_Response(['success' => true]);
@@ -59,6 +63,10 @@ class WPController
      */
     public static function getOption($request)
     {
+        if (!OnboardingOptions::allowed($request->get_param('option'))) {
+            return OnboardingOptions::refusal();
+        }
+
         $value = \get_option($request->get_param('option'), null);
         return new \WP_REST_Response([
             'success' => true,
