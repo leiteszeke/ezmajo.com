@@ -2,9 +2,9 @@
 Contributors: mercadopago
 Tags: ecommerce, mercadopago, woocommerce
 Requires at least: 6.3
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 8.9.6
+Stable tag: 8.11.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -134,17 +134,13 @@ Set up both the plugin and the checkouts you want to activate on your payment av
 
 Check out our <a href="https://www.mercadopago.com.br/developers/pt/plugins_sdks/plugins/official/woo-commerce/">official documentation</a> for more information on the specific fields to configure.
 
-= v8.9.6 (07/10/2026) =
-* Added
-- Add the bank-interest disclaimer to Chilean fast payment saved-card installments, displaying it only while the buyer has selected the option marked with an asterisk
-
-* Changed
-- Use neutral Spanish messages for Chilean fast payment saved-method errors
-
+= v8.11.2 (14/12/2026) =
 * Fixed
-- Keep standard card checkout available when the fast payment purchase amount is missing or invalid
-- Keep the card form available when the buyer switches payment method while a saved card is still loading in the fast payment checkout
-- Automatically correct the refunded amount recorded for each payment when saving it fails after a refund made from the order page, without counting the same refund twice
-- Keep the rejected-payment response readable on PHP 7.4 stores with error display enabled, when the error message has no mapped translation
+- Verify that Mercado Pago payments belong to the WooCommerce order and cover the amount due before marking the order as paid.
+- Keep order updates consistent after a refunded attempt, a switch from a declined card to Pix, or a change to the order reference prefix.
+- A Checkout Pro payment approved after an earlier refunded attempt now marks the order as paid instead of refunded.
+- Prevent refunds and rejected order updates based on truncated payment history, and show partial refunds correctly across multiple payment attempts.
+- The Pix payment page keeps checking the payment status after a temporary Mercado Pago outage.
+- Fixed an issue that could interrupt page loading and make the cart appear empty on some stores with Pix enabled.
 
 [See changelog for all versions](https://github.com/mercadopago/cart-woocommerce/blob/main/CHANGELOG.md).

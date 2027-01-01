@@ -2,7 +2,7 @@
 
 namespace MercadoPago\Woocommerce\SuperToken;
 
-use MercadoPago\PP\Sdk\Exceptions\ApiException;
+use MercadoPago\Woocommerce\Api\Core\Exceptions\ApiException;
 use MercadoPago\Woocommerce\Exceptions\InvalidCheckoutDataException;
 use MercadoPago\Woocommerce\Gateways\AbstractGateway;
 use MercadoPago\Woocommerce\SuperToken\Contracts\SuperTokenMetadataWriter;
@@ -62,7 +62,7 @@ class SuperTokenPaymentProcessor
         $this->validator->reportTelemetry($superTokenCheckout, $gateway, $flowId);
 
         try {
-            $response = $gateway->transaction->createPayment();
+            $response = $gateway->createPaymentForOrder($order);
         } catch (ApiException $e) {
             $errorCode = $gateway->mercadopago->helpers->errorMessages->findCodeInOriginalMessage($e->getOriginalMessage())
                 ?? $e->getErrorCode()

@@ -64,6 +64,10 @@ class Activator {
 		'3.5.2' => array(
 			'update_db_352',
 		),
+		'3.6.0' => array(
+			'update_db_360',
+			'update_db_360_close_label',
+		),
 	);
 	/**
 	 * Return the current instance of the class
@@ -390,6 +394,123 @@ class Activator {
 	public static function update_db_352() {
 		delete_option( 'cky_banner_template' );
 		Cache::delete( 'banner_template' );
+	}
+
+	/**
+	 * Clear cached banner template HTML and CSS so the preference center's
+	 * cookie list is rebuilt as a description list (dl/dt/dd) with matching
+	 * styles (WCAG 1.3.1).
+	 *
+	 * @since 3.6.0
+	 * @return void
+	 */
+	public static function update_db_360() {
+		delete_option( 'cky_banner_template' );
+		Cache::delete( 'banner_template' );
+	}
+
+	/**
+	 * Correct the German label of the banner's Close button ("Nah dran" to "Schließen") on
+	 * sites that already use German.
+	 *
+	 * These sites do not read the plugin's own German file. Each banner keeps its text in the
+	 * database, and a new banner takes its text from the language file downloaded from the web
+	 * app, which is fetched once and never refreshed. Both are corrected here. Only the
+	 * untouched old label is replaced, so a label a site changed is left alone.
+	 *
+	 * The label is written straight into each banner's row. Saving through the Banner class
+	 * would rebuild all of the banner's text from the defaults, and drop the text of every
+	 * language that is not selected on the site at that moment.
+	 *
+	 * @since 3.6.0
+	 * @return void
+	 */
+	public static function update_db_360_close_label() {
+		global $wpdb;
+
+		$language = 'de';
+		$old      = 'Nah dran';
+		$new      = 'Schließen';
+		$updated  = false;
+
+		// Read from the database, not from the banner cache: the rows are written back.
+		$controller = Controller::get_instance();
+		$items      = $controller->get_item_from_db();
+
+		foreach ( (array) $items as $item ) {
+			if ( ! is_object( $item ) || empty( $item->banner_id ) || ! isset( $item->contents ) || ! is_array( $item->contents ) || ! isset( $item->contents[ $language ] ) ) {
+				continue;
+			}
+			$contents = $item->contents;
+			// A language's text is an array, or a JSON string of one.
+			$is_json = is_string( $contents[ $language ] );
+			$text    = $is_json ? json_decode( $contents[ $language ], true ) : $contents[ $language ];
+			if ( ! is_array( $text ) ) {
+				continue;
+			}
+			$changed = false;
+			foreach ( array( 'notice', 'preferenceCenter', 'optoutPopup' ) as $section ) {
+				if ( ! isset( $text[ $section ] ) || ! is_array( $text[ $section ] ) || ! isset( $text[ $section ]['elements'] ) || ! is_array( $text[ $section ]['elements'] ) ) {
+					continue;
+				}
+				if ( isset( $text[ $section ]['elements']['closeButton'] ) && $old === $text[ $section ]['elements']['closeButton'] ) {
+					$text[ $section ]['elements']['closeButton'] = $new;
+					$changed                                     = true;
+				}
+			}
+			if ( ! $changed ) {
+				continue;
+			}
+			$contents[ $language ] = $is_json ? wp_json_encode( $text ) : $text;
+			$encoded               = wp_json_encode( $contents );
+			if ( ! is_string( $encoded ) || '' === $encoded ) {
+				continue;
+			}
+			$result = $wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$wpdb->prefix . 'cky_banners',
+				array( 'contents' => $encoded ),
+				array( 'banner_id' => absint( $item->banner_id ) ),
+				array( '%s' ),
+				array( '%d' )
+			);
+			if ( false !== $result ) {
+				$updated = true;
+			}
+		}
+
+		// The downloaded file is corrected in place, not deleted: a deleted file is downloaded
+		// again, and it comes back with the old label until the web app serves the corrected one.
+		$uploads = wp_upload_dir();
+		$file    = empty( $uploads['basedir'] ) ? '' : $uploads['basedir'] . '/cookieyes/languages/banners/' . $language . '.json';
+		if ( '' !== $file && file_exists( $file ) ) {
+			$filesystem = Filesystem::get_instance();
+			$json       = $filesystem->get_contents( $file );
+			if ( is_string( $json ) && false !== strpos( $json, $old ) ) {
+				$label = wp_json_encode( $new );
+				$fixed = preg_replace_callback(
+					'/("closeButton"\s*:\s*)"' . preg_quote( $old, '/' ) . '"/',
+					function ( $match ) use ( $label ) {
+						return $match[1] . $label;
+					},
+					$json
+				);
+				if ( is_string( $fixed ) && $fixed !== $json && is_array( json_decode( $fixed, true ) ) && $filesystem->put_contents( $file, $fixed ) ) {
+					$updated = true;
+				}
+			}
+		}
+
+		if ( ! $updated ) {
+			return;
+		}
+
+		// The old label is also held in the cached banners, the cached German text, the stored
+		// banner HTML, and in pages a caching plugin has stored.
+		wp_cache_delete( 'cky_contents_' . $language, 'cky_banner_contents' );
+		delete_option( 'cky_banner_template' );
+		Cache::delete( 'banner_template' );
+		$controller->delete_cache();
+		do_action( 'cky_after_update_banner' );
 	}
 
 	/**

@@ -91,7 +91,7 @@ class CLI {
 		if ( defined( 'CLI_VERSION' ) ) {
 			$this->version = CLI_VERSION;
 		} else {
-			$this->version = '3.5.7';
+			$this->version = '3.6.1';
 		}
 		$this->plugin_name = 'cookie-law-info';
 

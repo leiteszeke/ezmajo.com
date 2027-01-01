@@ -249,18 +249,36 @@ if ( ! function_exists( 'cky_is_front_end_request' ) ) {
 if ( ! function_exists( 'cky_disable_banner' ) ) {
 
 	/**
-	 * Check if request coming from front-end.
+	 * Check whether CookieYes should print nothing on this request: no banner,
+	 * script, styles or script blocking, in standalone and connected mode.
+	 * True for a user who can edit, in page builder editors and previews (see
+	 * cky_is_page_builder_request()). With true no consent type is reported
+	 * to the WP Consent API either, which then allows every category.
+	 *
+	 * False before `init`, whoever asks: WordPress does not know the user
+	 * yet, and a callback on the filter that checks the user would end the
+	 * request with a fatal error.
+	 *
+	 * Filter: `cky_disable_banner` (bool). Never applied before `init`, so a
+	 * theme's functions.php can add it and a callback can check who the user
+	 * is. Applied again each time CookieYes is about to print something, and
+	 * that answer decides. A callback that goes by the page (conditional
+	 * tags) is also asked before WordPress knows the page: on `init`, and
+	 * when a plugin asks the WP Consent API early.
 	 *
 	 * @return boolean
 	 */
 	function cky_disable_banner() {
-		global $wp_customize;
-		if ( isset( $_GET['et_fb'] ) || isset( $_GET['et_fb'] ) || ( defined( 'ET_FB_ENABLED' ) && ET_FB_ENABLED ) //phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		|| isset( $_GET['elementor-preview'] ) || isset( $_POST['cs_preview_state'] ) || isset( $wp_customize ) ) //phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
-		{
-			return true;
+		if ( ! did_action( 'init' ) ) {
+			return false;
 		}
-		return false;
+		/**
+		 * Filters whether CookieYes prints nothing on this request.
+		 *
+		 * @since 3.6.0
+		 * @param bool $disabled True for a user who can edit, in page builder editors and previews and the Customizer.
+		 */
+		return (bool) apply_filters( 'cky_disable_banner', cky_is_page_builder_request() );
 	}
 }
 if ( ! function_exists( 'cky_missing_tables' ) ) {

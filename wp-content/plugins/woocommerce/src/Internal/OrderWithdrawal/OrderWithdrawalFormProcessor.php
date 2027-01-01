@@ -7,6 +7,7 @@ use Automattic\WooCommerce\Admin\Notes\Note;
 use Automattic\WooCommerce\Admin\Notes\Notes;
 use Automattic\WooCommerce\Internal\OrderWithdrawal\Emails\OrderWithdrawalEmailDataFormatter;
 use Automattic\WooCommerce\Internal\Orders\OrderNoteGroup;
+use Automattic\WooCommerce\Internal\Utilities\OrderAnonymizationUtil;
 use Automattic\WooCommerce\Utilities\OrderUtil;
 use Throwable;
 use WC_Email_Customer_Order_Withdrawal_Requested;
@@ -288,14 +289,18 @@ final class OrderWithdrawalFormProcessor {
 				'error'
 			);
 
-			$this->apply_rate_limits( $rate_limit_ids, -1 );
-
 			return false;
 		}
 
 		if ( ! $this->send_order_withdrawal_emails( $data, $matched_order ) ) {
-			wc_add_notice( __( 'We could not submit your withdrawal request. Please try again or contact us if the problem continues.', 'woocommerce' ), 'error' );
-			$this->apply_rate_limits( $rate_limit_ids, -1 );
+			wc_add_notice(
+				sprintf(
+					/* translators: %d: number of seconds before another withdrawal request can be submitted. */
+					__( 'We could not submit your withdrawal request. Please try again in %d seconds or contact us if the problem continues.', 'woocommerce' ),
+					self::RATE_LIMIT_DELAY
+				),
+				'error'
+			);
 
 			return false;
 		}
@@ -398,6 +403,7 @@ final class OrderWithdrawalFormProcessor {
 		$candidate_orders = wc_get_orders(
 			array(
 				'billing_email' => $email,
+				'anonymized'    => false,
 				'limit'         => -1,
 				'orderby'       => 'date',
 				'order'         => 'DESC',
@@ -433,6 +439,12 @@ final class OrderWithdrawalFormProcessor {
 	 * @param array<string,string> $data  Form data.
 	 */
 	private function order_matches_form_data( WC_Order $order, array $data ): bool {
+		// An anonymized order's billing email identifies no one. The email search excludes these orders
+		// already; this also covers the lookup by order ID, which does not go through that search.
+		if ( OrderAnonymizationUtil::is_anonymized( $order ) ) {
+			return false;
+		}
+
 		return $this->normalize_order_number( (string) $order->get_order_number() ) === $this->normalize_order_number( $data[ self::FIELD_ORDER_NUMBER ] )
 			&& $this->text_values_match( $order->get_billing_email( 'edit' ), $data[ self::FIELD_EMAIL ] );
 	}

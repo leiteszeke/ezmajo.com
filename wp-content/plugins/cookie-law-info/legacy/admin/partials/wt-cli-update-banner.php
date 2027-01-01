@@ -3,6 +3,12 @@
 if ( ! defined( 'WPINC' ) ) {
 	die;
 }
+// Moving the site to the new plugin version is administrator-only (start_migration() checks
+// manage_options), so users granted manage_cookieyes do not see the banner. Several legacy
+// screens include this partial directly, so the check lives here rather than in each caller.
+if ( ! current_user_can( 'manage_options' ) ) {
+	return;
+}
 $cli_uf_img = CLI_PLUGIN_URL . 'admin/images/upgrade-flow/';
 ?>
 <div class="wt-cli-update-banner">

@@ -4,6 +4,8 @@ namespace MercadoPago\Woocommerce;
 
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
 use MercadoPago\Woocommerce\Admin\Settings;
+use MercadoPago\Woocommerce\Admin\OnboardingNoticeMetrics;
+use MercadoPago\Woocommerce\Api\Core\CoreApi;
 use MercadoPago\Woocommerce\Blocks\BasicBlock;
 use MercadoPago\Woocommerce\Blocks\CustomBlock;
 use MercadoPago\Woocommerce\Blocks\CreditsBlock;
@@ -13,6 +15,7 @@ use MercadoPago\Woocommerce\Blocks\PseBlock;
 use MercadoPago\Woocommerce\Blocks\YapeBlock;
 use MercadoPago\Woocommerce\Configs\Metadata;
 use MercadoPago\Woocommerce\Helpers\AutomaticPaymentsClient;
+use MercadoPago\Woocommerce\Helpers\CheckoutProRecovery;
 use MercadoPago\Woocommerce\Helpers\SubscriptionsCredentialsValidator;
 use MercadoPago\Woocommerce\Helpers\SubscriptionsHelper;
 use MercadoPago\Woocommerce\Hooks\Subscriptions as SubscriptionsHook;
@@ -23,13 +26,17 @@ use MercadoPago\Woocommerce\Order\OrderMetadata;
 use MercadoPago\Woocommerce\Configs\Seller;
 use MercadoPago\Woocommerce\Configs\Store;
 use MercadoPago\Woocommerce\Libraries\Logs\Logs;
+use MercadoPago\Woocommerce\Libraries\Metrics\Datadog;
 use MercadoPago\Woocommerce\Order\OrderShipping;
 use MercadoPago\Woocommerce\Order\OrderStatus;
+use MercadoPago\Woocommerce\Order\PixStatusRetry;
 use MercadoPago\Woocommerce\Translations\AdminTranslations;
 use MercadoPago\Woocommerce\Translations\StoreTranslations;
 use MercadoPago\Woocommerce\Helpers\Country;
 use MercadoPago\Woocommerce\Helpers\Strings;
 use MercadoPago\Woocommerce\HealthMonitor\FileIntegrityChecker;
+use MercadoPago\Woocommerce\SmartPix\Composition\SmartPixCoreNotificationHandlerFactory;
+use MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixReconciliation;
 use MercadoPago\Woocommerce\SuperToken\SuperTokenPaymentProcessor;
 use WooCommerce;
 
@@ -39,7 +46,7 @@ if (!defined('ABSPATH')) {
 
 class WoocommerceMercadoPago
 {
-    private const PLUGIN_VERSION = '8.9.6';
+    private const PLUGIN_VERSION = '8.11.2';
 
     private const PLUGIN_MIN_PHP = '7.4';
 
@@ -55,7 +62,6 @@ class WoocommerceMercadoPago
 
     private const PLUGIN_SUPER_TOKEN_USE_BUNDLE = true;
 
-    private const PLUGIN_SUPER_TOKEN_VERSION = 'v2.1';
 
     private const PLUGIN_SDK_ENV = 'prod';
 
@@ -79,9 +85,15 @@ class WoocommerceMercadoPago
 
     public OrderMetadata $orderMetadata;
 
+    public \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderOperations $smartPixOperations;
+
+    public \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixNativeEffects $smartPixNativeEffects;
+
     public OrderShipping $orderShipping;
 
     public OrderStatus $orderStatus;
+
+    public PixStatusRetry $pixStatusRetry;
 
     public AdminTranslations $adminTranslations;
 
@@ -101,7 +113,13 @@ class WoocommerceMercadoPago
 
     public SubscriptionsHook $subscriptionsHook;
 
+    public CoreApi $coreApi;
+
     private static bool $booted = false;
+
+    private bool $onboardingMetricsRegistered = false;
+
+    private bool $onboardingNoticeRegistered = false;
 
     /**
      * WoocommerceMercadoPago constructor
@@ -126,7 +144,7 @@ class WoocommerceMercadoPago
 
         $locale = $location_splitted[0];
         $country = $location_splitted[1] ?? '';
-        $locale = in_array($country, ['MX', 'CL']) ? $locale . '_' . $country : $locale;
+        $locale = in_array($country, ['MX', 'CL', 'AR', 'CO', 'UY', 'PE']) ? $locale . '_' . $country : $locale;
 
         load_textdomain($textDomain, Paths::basePath(Paths::join($this->pluginMetadata('DomainPath'), "woocommerce-mercadopago-$locale.mo")));
     }
@@ -253,16 +271,16 @@ class WoocommerceMercadoPago
         }
 
         $this->setProperties();
+        $this->registerOnboardingNoticeMetrics();
         add_action('mp_reconcile_payment_refund', [$this->orderStatus, 'retryPaymentRefundReconciliation'], 10, 4);
+        $this->pixStatusRetry->register();
+        add_action(SmartPixReconciliation::HOOK, static function ($orderId, $attempt): void {
+            SmartPixCoreNotificationHandlerFactory::reconciliationFromPlugin()->run((int) $orderId, (int) $attempt);
+        }, 10, 2);
         $this->setPluginSettingsLink();
 
-        if (version_compare(PHP_VERSION, self::PLUGIN_MIN_PHP, '<')) {
+        if (version_compare(phpversion(), self::PLUGIN_MIN_PHP, '<')) {
             $this->verifyPhpVersionNotice();
-            return;
-        }
-
-        if (!in_array('curl', get_loaded_extensions(), true)) {
-            $this->verifyCurlNotice();
             return;
         }
 
@@ -276,7 +294,15 @@ class WoocommerceMercadoPago
 
         $this->registerBlocks();
         $this->registerGateways();
+        add_filter('woocommerce_create_order', [CheckoutProRecovery::class, 'beforeClassicOrderCreation'], 100, 2);
+        add_action('woocommerce_resume_order', [CheckoutProRecovery::class, 'guardClassicOrderResume']);
         $this->registerHealthMonitor();
+        \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixRepaymentGuard::register($this->orderMetadata);
+        add_action('template_redirect', function (): void {
+            (new \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixCheckoutRecovery(
+                $this->orderMetadata
+            ))->redirectCheckout();
+        }, 1);
         $this->registerActionsWhenGatewayIsNotCalled();
         $this->registerMyAccountOrderActionsFilter();
 
@@ -286,18 +312,34 @@ class WoocommerceMercadoPago
         $this->verifyCredentialsForInstructionNotice();
         $this->hooks->plugin->registerActivatePlugin([$this, 'activatePlugin']);
         $this->hooks->gateway->registerSaveCheckoutSettings();
+        $this->hooks->gateway->registerNativeTogglePaymentMethodsSync();
         if ($this->storeConfig->getExecuteActivate()) {
             $this->hooks->plugin->executeActivatePluginAction();
         }
         if ($this->storeConfig->getExecuteAfterPluginUpdate()) {
             $this->afterPluginUpdate();
         }
-        static::$booted = true;
+        self::$booted = true;
     }
 
     public function booted(): bool
     {
-        return static::$booted;
+        return self::$booted;
+    }
+
+    public function registerOnboardingNoticeMetrics(): void
+    {
+        if (!is_admin() || $this->onboardingMetricsRegistered) {
+            return;
+        }
+
+        new OnboardingNoticeMetrics(
+            $this->helpers->nonce,
+            $this->helpers->currentUser,
+            $this->hooks->endpoints,
+            Datadog::getInstance()
+        );
+        $this->onboardingMetricsRegistered = true;
     }
 
     /**
@@ -339,7 +381,14 @@ class WoocommerceMercadoPago
         $disableActivate = fn() => $this->storeConfig->setExecuteActivate(false);
 
         if ($this->funnel->created()) {
-            $this->funnel->updateStepActivate($disableActivate);
+            $this->funnel->updateStepActivate(function () use ($disableActivate) {
+                $disableActivate();
+                // A creation that published its identity but stopped before its callback
+                // still owes the first contact; completed installations are not re-sent.
+                if ($this->funnel->sellerContactPending()) {
+                    $this->funnel->updateStepSellerContact();
+                }
+            });
             return;
         }
 
@@ -381,7 +430,10 @@ class WoocommerceMercadoPago
         $this->orderBilling  = $dependencies->orderBilling;
         $this->orderShipping = $dependencies->orderShipping;
         $this->orderMetadata = $dependencies->orderMetadata;
+        $this->smartPixOperations = $dependencies->smartPixOperations;
+        $this->smartPixNativeEffects = $dependencies->smartPixNativeEffects;
         $this->orderStatus   = $dependencies->orderStatus;
+        $this->pixStatusRetry = $dependencies->pixStatusRetry;
 
         // Helpers
         $this->helpers = $dependencies->helpers;
@@ -394,6 +446,7 @@ class WoocommerceMercadoPago
 
         $this->subscriptionsHelper     = $dependencies->subscriptionsHelper;
         $this->automaticPaymentsClient = $dependencies->automaticPaymentsClient;
+        $this->coreApi                 = $dependencies->coreApi;
 
         // Exclusive
         $this->settings = $dependencies->settings;
@@ -455,16 +508,6 @@ class WoocommerceMercadoPago
     }
 
     /**
-     * Show curl missing notice
-     *
-     * @return void
-     */
-    public function verifyCurlNotice(): void
-    {
-        $this->helpers->notices->adminNoticeError($this->adminTranslations->notices['missing_curl'], false);
-    }
-
-    /**
      * Show gd missing notice
      *
      * @return void
@@ -485,18 +528,17 @@ class WoocommerceMercadoPago
     }
 
     /**
-     * Show notice when credentials are null
+     * Register the persistent onboarding notice and the shared campaign region
      *
      * @return void
      */
     public function verifyCredentialsForInstructionNotice(): void
     {
-        if (isset($this->sellerConfig)) {
-            $publicKeyProd = $this->sellerConfig->getCredentialsPublicKeyProd();
-            if (empty($publicKeyProd) && $this->helpers->notices->shouldShowNoticesForSettingsSection()) {
-                $this->helpers->notices->instructionalNotice();
-            }
+        if ($this->onboardingNoticeRegistered || !isset($this->sellerConfig)) {
+            return;
         }
+
+        $this->onboardingNoticeRegistered = $this->helpers->notices->registerOnboardingNotice();
     }
 
     /**
@@ -513,7 +555,6 @@ class WoocommerceMercadoPago
         $this->define('MP_PRODUCT_ID_DESKTOP', self::PRODUCT_ID_DESKTOP);
         $this->define('MP_PRODUCT_ID_MOBILE', self::PRODUCT_ID_MOBILE);
         $this->define('MP_SUPER_TOKEN_USE_BUNDLE', self::PLUGIN_SUPER_TOKEN_USE_BUNDLE);
-        $this->define('MP_SUPER_TOKEN_VERSION', self::PLUGIN_SUPER_TOKEN_VERSION);
         $this->define('MP_SDK_ENV', self::PLUGIN_SDK_ENV);
     }
 
@@ -545,7 +586,7 @@ class WoocommerceMercadoPago
             wp_register_style(
                 'woocommerce-mercadopago-admin-notice-css',
                 sprintf('%s%s', plugin_dir_url(__FILE__), '../assets/css/admin/mp-admin-notices.css'),
-                false,
+                [],
                 MP_VERSION
             );
         });

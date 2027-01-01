@@ -12,6 +12,7 @@ use MercadoPago\Woocommerce\Helpers\CurrentUser;
 use MercadoPago\Woocommerce\Helpers\Form;
 use MercadoPago\Woocommerce\Helpers\Links;
 use MercadoPago\Woocommerce\Helpers\Nonce;
+use MercadoPago\Woocommerce\Helpers\Notices;
 use MercadoPago\Woocommerce\Helpers\Strings;
 use MercadoPago\Woocommerce\Helpers\Url;
 use MercadoPago\Woocommerce\Hooks\Admin;
@@ -231,7 +232,7 @@ class Settings
         }
 
         if ($this->canLoadScriptsNoticesAdmin()) {
-            $this->scripts->registerNoticesAdminScript();
+            $this->scripts->registerNoticesAdminScript(Notices::isSiteAdminContext());
         }
     }
 
@@ -255,13 +256,7 @@ class Settings
      */
     public function canLoadScriptsNoticesAdmin(): bool
     {
-        return $this->admin->isAdmin() && (
-            $this->url->validateUrl('index') ||
-            $this->url->validateUrl('plugins') ||
-            $this->url->validatePage('wc-admin') ||
-            $this->url->validatePage('wc-settings') ||
-            $this->url->validatePage('mercadopago-settings')
-        );
+        return $this->admin->isAdmin() && Notices::getNoticeScreen($this->url) !== '';
     }
 
     /**
@@ -337,10 +332,10 @@ class Settings
         $categories = Categories::getCategories();
         $intervals  = $this->intervals->getIntervals();
         $pluginLogs = $this->downloader->pluginLogs;
-        $phpVersion = phpversion() ?? "";
+        $phpVersion = phpversion();
         $wpVersion  = $GLOBALS['wp_version'] ?? "";
         $wcVersion  = $GLOBALS['woocommerce']->version ?? "";
-        $pluginVersion = MP_VERSION ??  "";
+        $pluginVersion = MP_VERSION;
 
         $credentialsState = $this->credentialsStates->getCredentialsTemplate($this->getMercadoPagoCredentialsStatus());
 
@@ -358,14 +353,12 @@ class Settings
     {
         $this->validateAjaxNonce();
 
-        $hasCurl = in_array('curl', get_loaded_extensions(), true);
         $hasGD   = in_array('gd', get_loaded_extensions(), true);
         $hasSSL  = is_ssl();
 
         wp_send_json_success([
-            'ssl'      => $hasSSL,
-            'gd_ext'   => $hasGD,
-            'curl_ext' => $hasCurl
+            'ssl'    => $hasSSL,
+            'gd_ext' => $hasGD
         ]);
     }
 

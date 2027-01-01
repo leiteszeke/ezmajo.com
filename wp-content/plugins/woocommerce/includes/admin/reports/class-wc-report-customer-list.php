@@ -88,28 +88,32 @@ class WC_Report_Customer_List extends WP_List_Table {
 
 			case 'customer_name':
 				if ( $user->last_name && $user->first_name ) {
-					return $user->last_name . ', ' . $user->first_name;
+					return esc_html( (string) $user->last_name ) . ', ' . esc_html( (string) $user->first_name );
 				} else {
 					return '-';
 				}
 
 			case 'username':
-				return $user->user_login;
+				return esc_html( (string) $user->user_login );
 
 			case 'location':
 				$state_code   = get_user_meta( $user->ID, 'billing_state', true );
 				$country_code = get_user_meta( $user->ID, 'billing_country', true );
+				$state_code   = is_string( $state_code ) ? $state_code : '';
+				$country_code = is_string( $country_code ) ? $country_code : '';
 
 				$state   = isset( WC()->countries->states[ $country_code ][ $state_code ] ) ? WC()->countries->states[ $country_code ][ $state_code ] : $state_code;
 				$country = isset( WC()->countries->countries[ $country_code ] ) ? WC()->countries->countries[ $country_code ] : $country_code;
 
 				$value = '';
 
-				if ( $state ) {
-					$value .= $state . ', ';
+				if ( $state && is_scalar( $state ) ) {
+					$value .= esc_html( (string) $state ) . ', ';
 				}
 
-				$value .= $country;
+				if ( is_scalar( $country ) ) {
+					$value .= esc_html( (string) $country );
+				}
 
 				if ( $value ) {
 					return $value;
@@ -118,26 +122,31 @@ class WC_Report_Customer_List extends WP_List_Table {
 				}
 
 			case 'email':
-				return '<a href="mailto:' . $user->user_email . '">' . $user->user_email . '</a>';
+				$email = (string) $user->user_email;
+
+				return '<a href="' . esc_url( 'mailto:' . $email ) . '">' . esc_html( $email ) . '</a>';
 
 			case 'spent':
 				return wc_price( wc_get_customer_total_spent( $user->ID ) );
 
 			case 'orders':
-				return wc_get_customer_order_count( $user->ID );
+				return esc_html( (string) wc_get_customer_order_count( $user->ID ) );
 
 			case 'last_order':
 				$orders = wc_get_orders(
 					array(
 						'limit'    => 1,
-						'status'   => array_map( 'wc_get_order_status_name', wc_get_is_paid_statuses() ),
+						'status'   => wc_get_is_paid_statuses(),
 						'customer' => $user->ID,
 					)
 				);
 
 				if ( ! empty( $orders ) ) {
-					$order = $orders[0];
-					return '<a href="' . admin_url( 'post.php?post=' . $order->get_id() . '&action=edit' ) . '">' . _x( '#', 'hash before order number', 'woocommerce' ) . $order->get_order_number() . '</a> &ndash; ' . wc_format_datetime( $order->get_date_created() );
+					$order        = $orders[0];
+					$order_url    = admin_url( 'post.php?post=' . $order->get_id() . '&action=edit' );
+					$order_number = _x( '#', 'hash before order number', 'woocommerce' ) . $order->get_order_number();
+
+					return '<a href="' . esc_url( $order_url ) . '">' . esc_html( $order_number ) . '</a> &ndash; ' . esc_html( wc_format_datetime( $order->get_date_created() ) );
 				} else {
 					return '-';
 				}
@@ -173,7 +182,6 @@ class WC_Report_Customer_List extends WP_List_Table {
 					$orders = wc_get_orders(
 						array(
 							'limit'    => 1,
-							'status'   => array_map( 'wc_get_order_status_name', wc_get_is_paid_statuses() ),
 							'customer' => array( array( 0, $user->user_email ) ),
 						)
 					);

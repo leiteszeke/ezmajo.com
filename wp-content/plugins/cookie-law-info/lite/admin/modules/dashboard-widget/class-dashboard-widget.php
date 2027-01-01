@@ -52,7 +52,7 @@ class Dashboard_Widget extends Modules {
         if ( 'index.php' !== $hook ) {
             return;
         }
-        if (!current_user_can('manage_options')) {
+        if (!cky_current_user_can_manage()) {
             return;
         }
 
@@ -77,7 +77,7 @@ class Dashboard_Widget extends Modules {
      * Add the CookieYes dashboard widget.
      */
     public function add_cookieyes_dashboard_widget() {
-        if (!current_user_can('manage_options')) {
+        if (!cky_current_user_can_manage()) {
             return;
         }
         wp_add_dashboard_widget(
@@ -91,7 +91,7 @@ class Dashboard_Widget extends Modules {
      * Render the CookieYes dashboard widget.
      */
     public function render_cookieyes_dashboard_widget() {
-        if (!current_user_can('manage_options')) {
+        if (!cky_current_user_can_manage()) {
             return;
         }
         $connected = false;

@@ -10,6 +10,7 @@ defined( 'ABSPATH' ) || exit;
 use Automattic\WooCommerce\Admin\API;
 use Automattic\WooCommerce\Admin\Notes\Notes;
 use Automattic\WooCommerce\Internal\Admin\Notes\OrderMilestones;
+use Automattic\WooCommerce\Internal\Admin\Notes\ExtensionsWithoutSubscription;
 use Automattic\WooCommerce\Internal\Admin\Notes\WooSubscriptionsNotes;
 use Automattic\WooCommerce\Internal\Admin\Notes\TrackingOptIn;
 use Automattic\WooCommerce\Internal\Admin\Notes\WooCommercePayments;
@@ -25,6 +26,7 @@ use Automattic\WooCommerce\Admin\ReportsSync;
 use Automattic\WooCommerce\Internal\Admin\CategoryLookup;
 use Automattic\WooCommerce\Internal\Admin\Events;
 use Automattic\WooCommerce\Internal\Admin\Onboarding\Onboarding;
+use Automattic\WooCommerce\Internal\Admin\Screens\AdminScreens;
 
 /**
  * Feature plugin main class.
@@ -107,6 +109,10 @@ class FeaturePlugin {
 	 */
 	public function on_plugins_loaded() {
 		$this->hooks();
+
+		// The screen loader needs the admin feature filter registered by hooks().
+		wc_get_container()->get( AdminScreens::class )->handle_init();
+
 		$this->includes();
 	}
 
@@ -187,6 +193,7 @@ class FeaturePlugin {
 		// Admin note providers.
 		// @todo These should be bundled in the features/ folder, but loading them from there currently has a load order issue.
 		new WooSubscriptionsNotes();
+		new ExtensionsWithoutSubscription();
 		new OrderMilestones();
 		new TrackingOptIn();
 		new WooCommercePayments();

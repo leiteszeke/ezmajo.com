@@ -3,8 +3,7 @@
 namespace MercadoPago\Woocommerce\Notification;
 
 use Exception;
-use MercadoPago\PP\Sdk\Common\AbstractCollection;
-use MercadoPago\PP\Sdk\Common\AbstractEntity;
+use MercadoPago\Woocommerce\Api\Http\HttpResponse;
 use MercadoPago\Woocommerce\Configs\Seller;
 use MercadoPago\Woocommerce\Configs\Store;
 use MercadoPago\Woocommerce\Helpers\Requester;
@@ -20,6 +19,9 @@ if (!defined('ABSPATH')) {
 class IpnNotification extends AbstractNotification
 {
     public Requester $requester;
+
+    /** @var array<string, string> Last valid payment_type_id seen for each payment in this notification, by id. */
+    private array $fetchedPaymentTypes = [];
 
     /**
      * IpnNotification constructor
@@ -59,12 +61,14 @@ class IpnNotification extends AbstractNotification
         if (!isset($data['id']) || ! isset($data['topic'])) {
             $message = 'No ID or TOPIC param in Request IPN';
             $this->logs->file->error($message, __CLASS__, $data);
-            return $this->setResponse(422, $message);
+            $this->setResponse(422, $message);
+            return;
         }
 
         if ($data['topic'] !== 'merchant_order') {
             $message = 'Discarded notification. This notification is already processed as webhook-payment';
-            return $this->setResponse(200, $message);
+            $this->setResponse(200, $message);
+            return;
         }
 
         $merchantOrderId = preg_replace('/\D/', '', $data['id']);
@@ -75,7 +79,8 @@ class IpnNotification extends AbstractNotification
         if ($response->getStatus() !== 200) {
             $message = 'IPN merchant order not found';
             $this->logs->file->error($message, __CLASS__, (array) $response->getData());
-            return $this->setResponse(422, $message);
+            $this->setResponse(422, $message);
+            return;
         }
 
         $payments = $response->getData()['payments'];
@@ -83,7 +88,8 @@ class IpnNotification extends AbstractNotification
         if (count($payments) == 0) {
             $message = 'Not found payments into merchant order';
             $this->logs->file->error($message, __CLASS__, $data);
-            return $this->setResponse(422, $message);
+            $this->setResponse(422, $message);
+            return;
         }
 
         $response->getData()['ipn_type'] = 'merchant_order';
@@ -95,6 +101,9 @@ class IpnNotification extends AbstractNotification
     {
         $oldOrderStatus = $order->get_status();
         $processedStatus = $this->getProcessedStatus($order, $data);
+        // After the status: the types come from the responses getProcessedStatus already fetched, so
+        // the metric adds no request and never changes how the status or the coupon are computed.
+        $data = $this->withPaymentTypes($data);
 
         $this->logs->file->info(
             sprintf(
@@ -107,6 +116,11 @@ class IpnNotification extends AbstractNotification
 
         $this->processStatus($processedStatus, $order, $data);
         $this->setResponse(200, 'Notification IPN Successfully');
+    }
+
+    protected function retrySource(): string
+    {
+        return 'ipn';
     }
 
     /**
@@ -129,13 +143,10 @@ class IpnNotification extends AbstractNotification
             $totalRefund = 0.00;
 
             foreach ($data['payments'] as $payment) {
-                $coupon = $this->getPaymentInfo($payment['id']);
-
-                if ($coupon > 0) {
-                    $totalPaid += (float) $coupon;
-                }
+                $paymentInfo = $this->fetchNotificationPayment($payment['id'], $order);
 
                 if ($payment['status'] === 'approved') {
+                    $totalPaid += $this->getCouponAmount($paymentInfo);
                     $totalPaid += (float) $payment['total_paid_amount'];
                 } elseif ($payment['status'] === 'refunded') {
                     $totalRefund += (float) $payment['amount_refunded'];
@@ -169,7 +180,7 @@ class IpnNotification extends AbstractNotification
             $paymentIds = [];
 
             foreach ($data['payments'] as $payment) {
-                $coupon     = $this->getPaymentInfo($payment['id'])['coupon_amount'];
+                $coupon = $this->getCouponAmount($this->fetchNotificationPayment($payment['id'], $order));
                 $paymentIds[] = $payment['id'];
 
                 $this->updateMeta(
@@ -194,18 +205,90 @@ class IpnNotification extends AbstractNotification
     }
 
     /**
+     * Adds each payment's payment_type_id to the merchant order payments.
+     *
+     * Merchant order payments carry no payment type, so the approved payments metric would read them as
+     * unknown. The type comes from the last valid type getProcessedStatus received for that payment; this
+     * never fetches, and a key is only added, never changed.
+     *
+     * @param mixed $data
+     *
+     * @return mixed
+     */
+    private function withPaymentTypes($data)
+    {
+        if (!is_array($data) || !isset($data['payments']) || !is_array($data['payments'])) {
+            return $data;
+        }
+
+        foreach ($data['payments'] as $index => $payment) {
+            if (!is_array($payment) || !isset($payment['id']) || !empty($payment['payment_type_id'])) {
+                continue;
+            }
+
+            $type = $this->fetchedPaymentTypes[(string) $payment['id']] ?? null;
+            if ($type !== null) {
+                $data['payments'][$index]['payment_type_id'] = $type;
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Observe payment evidence during the notification and keep the last valid type
+     * returned by the existing status and coupon reads.
+     *
+     * @return mixed
+     * @throws Exception
+     */
+    private function fetchNotificationPayment(string $id, WC_Order $order)
+    {
+        $response = $this->requestPaymentInfo($id);
+        $paymentInfo = $response->getData();
+
+        if ($response->getStatus() === 200 && is_array($paymentInfo)
+            && ($paymentInfo['status'] ?? null) === 'approved' && (string) ($paymentInfo['id'] ?? '') === $id) {
+            $this->orderStatus->observeCancellationPayment($order, $paymentInfo);
+        }
+
+        $type = is_array($paymentInfo) ? ($paymentInfo['payment_type_id'] ?? null) : null;
+        if (is_string($type) && $type !== '') {
+            $this->fetchedPaymentTypes[(string) $id] = $type;
+        }
+
+        return $paymentInfo;
+    }
+
+    private function getCouponAmount($paymentInfo): float
+    {
+        $coupon = is_array($paymentInfo) ? ($paymentInfo['coupon_amount'] ?? 0) : 0;
+
+        if (!is_numeric($coupon)) {
+            return 0.0;
+        }
+
+        $amount = (float) $coupon;
+
+        return is_finite($amount) && $amount > 0 ? $amount : 0.0;
+    }
+
+    /**
      * Get merchant order payment info
      *
      * @param string $id
      *
-     * @return AbstractCollection|AbstractEntity|object|null
+     * @return mixed
      * @throws Exception
      */
     public function getPaymentInfo(string $id)
     {
-        $headers  = ['Authorization: Bearer ' . $this->seller->getCredentialsAccessToken()];
-        $response = $this->requester->get("/v1/payments/$id", $headers);
+        return $this->requestPaymentInfo($id)->getData();
+    }
 
-        return $response->getData();
+    private function requestPaymentInfo(string $id): HttpResponse
+    {
+        $headers = ['Authorization: Bearer ' . $this->seller->getCredentialsAccessToken()];
+        return $this->requester->get("/v1/payments/$id", $headers);
     }
 }

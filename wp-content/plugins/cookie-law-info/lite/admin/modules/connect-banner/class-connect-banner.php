@@ -70,7 +70,7 @@ class Connect_Banner extends Modules {
 	}
 
 	public function show_banner() {
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! cky_current_user_can_manage() ) {
 			return;
 		}
 		$screen = get_current_screen();
@@ -108,7 +108,7 @@ class Connect_Banner extends Modules {
 	 * @return void
 	 */
 	public function add_script() {
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! cky_current_user_can_manage() ) {
 			return;
 		}
 		$expiry = 30 * DAY_IN_SECONDS;

@@ -4,9 +4,12 @@ namespace MercadoPago\Woocommerce\Gateways;
 
 use ArrayAccess;
 use Exception;
+use MercadoPago\Woocommerce\Api\Core\Exceptions\ApiException;
+use MercadoPago\Woocommerce\Api\Http\TransportException;
 use MercadoPago\Woocommerce\Helpers\Arrays;
 use MercadoPago\Woocommerce\Helpers\Device;
 use MercadoPago\Woocommerce\Helpers\Form;
+use MercadoPago\Woocommerce\Hooks\Order;
 use MercadoPago\Woocommerce\Helpers\Numbers;
 use MercadoPago\Woocommerce\WoocommerceMercadoPago;
 use MercadoPago\Woocommerce\Endpoints\CheckoutValidation;
@@ -41,6 +44,12 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
 
     public float $discount;
 
+    /**
+     * Gateway whose discount/commission describe the orders this gateway processes (the
+     * "Mercado Pago: discount/commission" metadata); null means this gateway.
+     */
+    private ?AbstractGateway $feeDescriptionSource = null;
+
     public int $expirationDate;
 
     public string $checkoutCountry;
@@ -58,6 +67,8 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
     public $storeTranslations;
 
     protected float $ratio;
+
+    private ?string $initialCurrencyRatioError = null;
 
     protected array $countryConfigs;
 
@@ -92,7 +103,7 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
 
         $this->checkoutCountry = $this->mercadopago->storeConfig->getCheckoutCountry();
         $this->countryConfigs  = $this->mercadopago->helpers->country->getCountryConfigs();
-        $this->ratio           = $this->mercadopago->helpers->currency->getRatio($this);
+        $this->ratio           = $this->getInitialCurrencyRatio();
         $this->links           = $this->mercadopago->helpers->links->getLinks();
 
         $this->has_fields = true;
@@ -105,6 +116,27 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
     }
 
     abstract public function getCheckoutName(): string;
+
+    /**
+     * Load the initial currency ratio without preventing the checkout UI from rendering.
+     * Payment calculations request the ratio again and retain their existing failure handling.
+     *
+     * @return float
+     */
+    protected function getInitialCurrencyRatio(): float
+    {
+        try {
+            return $this->mercadopago->helpers->currency->getRatio($this);
+        } catch (Exception $e) {
+            $this->initialCurrencyRatioError = $e->getMessage();
+            $this->mercadopago->logs->file->warning(
+                'Unable to initialize the currency conversion ratio.',
+                static::LOG_SOURCE
+            );
+
+            return 1.0;
+        }
+    }
 
     /**
      * Process blocks checkout data
@@ -128,17 +160,35 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
         return $checkoutData;
     }
 
-    public function saveOrderPaymentsId(string $orderId)
+    public function reconcileReturnedPreference(string $orderId): void
     {
-        $order      = wc_get_order($orderId);
-        $paymentIds = Form::sanitizedGetData('payment_id');
-
-        if ($paymentIds) {
-            $this->mercadopago->orderMetadata->updatePaymentsOrderMetadata($order, ['id' => $paymentIds]);
-
+        $order = wc_get_order($orderId);
+        if (!$order instanceof \WC_Order || $order->get_payment_method() !== $this->id || !$order->needs_payment()) {
             return;
         }
-        $this->mercadopago->logs->file->info("no payment ids to update", "MercadoPago_AbstractGateway");
+        // A refresh during an outage must not start another retry chain.
+        for ($retry = 1; $retry <= Order::RETURNED_PREFERENCE_MAX_RETRIES; $retry++) {
+            if (wp_next_scheduled(Order::RETURNED_PREFERENCE_HOOK, [(int) $orderId, $retry])) {
+                return;
+            }
+        }
+        wp_schedule_single_event(time() + 60, Order::RETURNED_PREFERENCE_HOOK, [(int) $orderId]);
+    }
+
+    public function createPaymentForOrder(\WC_Order $order): ?array
+    {
+        $payment = $this->transaction->createPayment();
+        if ($payment !== null) {
+            $this->mercadopago->orderMetadata->recordCreatedAttempt($order, 'payment', $payment, [$this->transaction, 'getAttemptTerms']);
+        }
+        return $payment;
+    }
+
+    protected function createPreferenceForOrder(\WC_Order $order): array
+    {
+        $preference = $this->transaction->createPreference();
+        $this->mercadopago->orderMetadata->recordCreatedAttempt($order, 'preference', $preference, [$this->transaction, 'getAttemptTerms']);
+        return $preference;
     }
 
     /**
@@ -507,6 +557,16 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
     }
 
     /**
+     * Describe the orders processed next with another gateway's discount/commission: the gateway
+     * the order was checked out with, when it hands the order over to this one (Fast Payments in
+     * the Checkout Pro row). The order carries that gateway's fees, not this one's.
+     */
+    public function describeFeesWith(?AbstractGateway $source): void
+    {
+        $this->feeDescriptionSource = $source;
+    }
+
+    /**
      * Process payment and create woocommerce order
      *
      * @param $order_id
@@ -536,8 +596,9 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
                 throw new InvalidCheckoutDataException('missing_credentials_at_payment');
             }
 
-            $discount   = $this->mercadopago->helpers->cart->calculateSubtotalWithDiscount($this);
-            $commission = $this->mercadopago->helpers->cart->calculateSubtotalWithCommission($this);
+            $feeSource  = $this->feeDescriptionSource ?? $this;
+            $discount   = $this->mercadopago->helpers->cart->calculateSubtotalWithDiscount($feeSource);
+            $commission = $this->mercadopago->helpers->cart->calculateSubtotalWithCommission($feeSource);
 
             $isProductionMode = $this->mercadopago->storeConfig->getProductionMode();
 
@@ -555,23 +616,29 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
                 }
             }
 
-            if ($this->discount != 0) {
+            if ($feeSource->discount != 0) {
                 $percentage  = Numbers::getPercentageFromParcialValue($discount, $order->get_total());
                 $translation = $this->mercadopago->storeTranslations->commonCheckout['discount_title'];
-                $feeText     = $this->getFeeText($translation, $percentage, $discount);
+                $feeText     = $this->getFeeText($translation, (string) $percentage, $discount);
 
                 $this->mercadopago->orderMetadata->setDiscountData($order, $feeText);
             }
 
-            if ($this->commission != 0) {
+            if ($feeSource->commission != 0) {
                 $percentage  = Numbers::getPercentageFromParcialValue($commission, $order->get_total());
                 $translation = $this->mercadopago->storeTranslations->commonCheckout['fee_title'];
-                $feeText     = $this->getFeeText($translation, $percentage, $commission);
+                $feeText     = $this->getFeeText($translation, (string) $percentage, $commission);
 
                 $this->mercadopago->orderMetadata->setCommissionData($order, $feeText);
             }
 
-            $this->setCheckoutSessionDataOnSessionHelperByOrderId($order->get_id());
+            $this->setCheckoutSessionDataOnSessionHelperByOrderId((string) $order->get_id());
+
+            // Another method supersedes an earlier unanswered Smart Pix attempt: its contract must stop
+            // owning this order's notifications and refunds. PixGateway decides per Pix flow.
+            if (static::ID !== PixGateway::ID) {
+                $this->mercadopago->orderMetadata->endSmartPixAttempt($order);
+            }
 
             return $this->proccessPaymentInternal($order);
         } catch (Exception $e) {
@@ -579,7 +646,7 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
                 $e,
                 $e->getMessage(),
                 static::LOG_SOURCE,
-                (array) $order ?? [],
+                (array) $order,
                 true
             );
         }
@@ -591,6 +658,12 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
      * @param \WC_Order|\WC_Order_Refund $order
      */
     abstract public function proccessPaymentInternal($order): array;
+
+    /** @param mixed $response */
+    protected function hasPaymentStatus($response): bool
+    {
+        return is_array($response) && array_key_exists('status', $response);
+    }
 
     /**
      * Receive gateway webhook notifications
@@ -726,7 +799,7 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
             throw $e;
         }
 
-        $this->mercadopago->logs->file->error("Message: {$e->getMessage()} \n\n\nStacktrace: {$e->getTraceAsString()} \n\n\n", $source, $context);
+        $this->logCheckoutFailure($e, $source, $context);
 
         $originalMessage = $message;
 
@@ -758,6 +831,40 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
     }
 
     /**
+     * Log a checkout failure; a gateway may lower the level of an expected business outcome.
+     *
+     * @param Exception $e
+     * @param string $source
+     * @param array $context
+     *
+     * @return void
+     */
+    protected function logCheckoutFailure(Exception $e, string $source, array $context = []): void
+    {
+        $errorContext = [
+            'exception_type' => (new \ReflectionClass($e))->getShortName(),
+            'exception_code' => (string) $e->getCode(),
+            'exception_origin' => basename($e->getFile()) . ':' . $e->getLine(),
+            'context_fields' => array_keys($context),
+        ];
+        if ($e instanceof TransportException) {
+            $errorContext['transport_code'] = $e->getTransportCode();
+        }
+        if ($e instanceof ApiException) {
+            $errorContext['api_message'] = $e->getMessage();
+            $errorContext['http_status'] = $e->getHttpStatus();
+            $errorContext['api_status'] = $e->getApiStatus();
+            $errorContext['api_error_code'] = $e->getErrorCode();
+        }
+
+        $this->mercadopago->logs->file->error(
+            'Checkout processing failed',
+            $source,
+            $errorContext
+        );
+    }
+
+    /**
      * Register plugin and commission to WC_Cart fees
      *
      * @return void
@@ -772,20 +879,33 @@ abstract class AbstractGateway extends WC_Payment_Gateway implements MercadoPago
 
     /**
      * @return string
-     * @throws Exception
      */
     public function getFeeTitle(): string
     {
-        if ($this->mercadopago->helpers->cart->isAvailable()) {
-            $discount   = $this->mercadopago->helpers->cart->calculateSubtotalWithDiscount($this);
-            $commission = $this->mercadopago->helpers->cart->calculateSubtotalWithCommission($this);
+        if ($this->initialCurrencyRatioError !== null) {
+            $this->sendAmountCurrencyErrorMetric(null, 0.0, $this->initialCurrencyRatioError);
 
-            return $this->mercadopago->hooks->gateway->buildTitleWithDiscountAndCommission(
-                $discount,
-                $commission,
-                $this->mercadopago->storeTranslations->commonCheckout['discount_title'],
-                $this->mercadopago->storeTranslations->commonCheckout['fee_title']
+            return '';
+        }
+
+        try {
+            if ($this->mercadopago->helpers->cart->isAvailable()) {
+                $discount   = $this->mercadopago->helpers->cart->calculateSubtotalWithDiscount($this);
+                $commission = $this->mercadopago->helpers->cart->calculateSubtotalWithCommission($this);
+
+                return $this->mercadopago->hooks->gateway->buildTitleWithDiscountAndCommission(
+                    $discount,
+                    $commission,
+                    $this->mercadopago->storeTranslations->commonCheckout['discount_title'],
+                    $this->mercadopago->storeTranslations->commonCheckout['fee_title']
+                );
+            }
+        } catch (Exception $e) {
+            $this->mercadopago->logs->file->warning(
+                'Unable to build the payment fee title.',
+                static::LOG_SOURCE
             );
+            $this->sendAmountCurrencyErrorMetric(null, 0.0, $e->getMessage());
         }
 
         return '';

@@ -136,7 +136,10 @@ abstract class API_Controller extends Rest_Controller {
 	 */
 	public function update_item( $request ) {
 		$object = $this->may_be_create( $request, false );
-		$data   = $this->prepare_item_for_response( $object, $request );
+		if ( is_wp_error( $object ) ) {
+			return $object;
+		}
+		$data = $this->prepare_item_for_response( $object, $request );
 		return rest_ensure_response( $data );
 	}
 
@@ -177,7 +180,7 @@ abstract class API_Controller extends Rest_Controller {
 	 *
 	 * @param WP_REST_Request $request WP rest request object.
 	 * @param boolean         $create Decide whether to create new or update existing.
-	 * @return object
+	 * @return object|WP_Error
 	 */
 	public function may_be_create( $request, $create = false ) {
 		$object = $this->prepare_item_for_database( $request, $create );
@@ -187,16 +190,24 @@ abstract class API_Controller extends Rest_Controller {
 	/**
 	 * Prepare a single item for create or update.
 	 *
+	 * On update the saved record is loaded first, so a field the request leaves
+	 * out keeps its saved value instead of being saved empty. Read-only fields
+	 * such as date_created are never taken from the request.
+	 *
 	 * @param  WP_REST_Request $request Request object.
 	 * @param boolean         $create Decide whether to create new or update existing.
-	 * @return array
+	 * @return object|WP_Error
 	 */
 	public function prepare_item_for_database( $request, $create = false ) {
-		$id     = isset( $request['id'] ) ? absint( $request['id'] ) : 0;
-		$object = $this->get_item_object();
-		$object->set_id( $id );
-		if ( false === $create && ( ! $object || 0 === $object->get_id() ) ) {
-			return new WP_Error( 'cookieyes_rest_invalid_id', __( 'Invalid ID.', 'cookie-law-info' ), array( 'status' => 400 ) );
+		$id = isset( $request['id'] ) ? absint( $request['id'] ) : 0;
+		if ( true === $create ) {
+			$object = $this->get_item_object();
+			$object->set_id( $id );
+		} else {
+			$object = 0 === $id ? false : $this->get_item_object( $id );
+			if ( ! $object || true !== $object->get_loaded() ) {
+				return new WP_Error( 'cookieyes_rest_invalid_id', __( 'Invalid ID.', 'cookie-law-info' ), array( 'status' => 404 ) );
+			}
 		}
 
 		$schema     = $this->get_item_schema();
@@ -212,6 +223,9 @@ abstract class API_Controller extends Rest_Controller {
 			);
 
 			foreach ( $properties_keys as $key ) {
+				if ( false === $create && ! isset( $request[ $key ] ) ) {
+					continue;
+				}
 				$value = isset( $request[ $key ] ) ? $request[ $key ] : '';
 				if ( true === $create && empty( $value ) ) {
 					continue;
@@ -264,6 +278,7 @@ abstract class API_Controller extends Rest_Controller {
 			'category' => array(
 				'description'       => __( 'Cookie category', 'cookie-law-info' ),
 				'type'              => 'integer',
+				'minimum'           => 1,
 				'sanitize_callback' => 'sanitize_text_field',
 				'validate_callback' => 'rest_validate_request_arg',
 			),

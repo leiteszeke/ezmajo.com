@@ -19,8 +19,9 @@ use Google\Site_Kit\Core\Storage\Options;
 use Google\Site_Kit\Core\Util\Date;
 use Google\Site_Kit\Core\Util\Feature_Flags;
 use Google\Site_Kit\Core\Util\Plugin_Status;
+use Google\Site_Kit\Core\Util\Product_Post_Type;
+use Google\Site_Kit\Core\Util\URL;
 use WP_Dependencies;
-use WP_Post_Type;
 
 /**
  * Class managing assets.
@@ -100,7 +101,7 @@ final class Assets {
 			return;
 		}
 
-		$this->add_amp_dev_mode_attributes( $this->get_assets() );
+		$this->add_amp_dev_mode_attributes();
 
 		add_action(
 			'admin_print_scripts-edit.php',
@@ -289,16 +290,25 @@ final class Assets {
 	/**
 	 * Add data-ampdevmode attributes to assets.
 	 *
-	 * @todo What about dependencies?
+	 * The asset list is read when a tag is printed, so that assets added later
+	 * through the `googlesitekit_assets` filter are included.
 	 *
-	 * @param Asset[] $assets Assets.
+	 * @since 1.193.0 Reads the asset list when a tag is printed, instead of taking it as an argument.
+	 *
+	 * @todo What about dependencies?
 	 */
-	private function add_amp_dev_mode_attributes( $assets ) {
+	private function add_amp_dev_mode_attributes() {
 		add_filter(
 			'script_loader_tag',
-			function ( $tag, $handle ) use ( $assets ) {
+			function ( $tag, $handle ) {
+				if ( ! $this->context->is_amp() ) {
+					return $tag;
+				}
+
+				$assets = $this->get_assets();
+
 				// TODO: 'hoverintent-js' can be removed from here at some point, see https://github.com/ampproject/amp-wp/pull/3928.
-				if ( $this->context->is_amp() && ( isset( $assets[ $handle ] ) && ( $assets[ $handle ] instanceof Script || 'hoverintent-js' === $handle ) ) ) {
+				if ( isset( $assets[ $handle ] ) && ( $assets[ $handle ] instanceof Script || 'hoverintent-js' === $handle ) ) {
 					$tag = preg_replace( '/(?<=<script)(?=\s|>)/i', ' data-ampdevmode', $tag );
 				}
 				return $tag;
@@ -309,8 +319,14 @@ final class Assets {
 
 		add_filter(
 			'style_loader_tag',
-			function ( $tag, $handle ) use ( $assets ) {
-				if ( $this->context->is_amp() && isset( $assets[ $handle ] ) && $assets[ $handle ] instanceof Stylesheet ) {
+			function ( $tag, $handle ) {
+				if ( ! $this->context->is_amp() ) {
+					return $tag;
+				}
+
+				$assets = $this->get_assets();
+
+				if ( isset( $assets[ $handle ] ) && $assets[ $handle ] instanceof Stylesheet ) {
 					$tag = preg_replace( '/(?<=<link)(?=\s|>)/i', ' data-ampdevmode', $tag );
 				}
 				return $tag;
@@ -650,6 +666,7 @@ final class Assets {
 					'dependencies' => array(
 						'googlesitekit-data',
 						'googlesitekit-i18n',
+						'googlesitekit-notifications',
 					),
 				)
 			),
@@ -734,10 +751,13 @@ final class Assets {
 				)
 			),
 			new Script(
-				'googlesitekit-admin-pointers-tracking',
+				'googlesitekit-admin-pointers',
 				array(
-					'src'          => $base_url . 'js/googlesitekit-admin-pointers-tracking.js',
-					'dependencies' => $this->get_asset_dependencies(),
+					'src'          => $base_url . 'js/googlesitekit-admin-pointers.js',
+					'dependencies' => array_merge(
+						$dependencies,
+						array( 'wp-pointer', 'googlesitekit-admin-pointers-data' )
+					),
 				)
 			),
 			// WP Dashboard assets.
@@ -847,12 +867,15 @@ final class Assets {
 	 * This should not include anything remotely expensive to compute.
 	 *
 	 * @since 1.2.0
+	 * @since 1.191.0 Adds `usingPlainPermalinks`.
 	 *
 	 * @return array The base inline data to be output.
 	 */
 	private function get_inline_base_data() {
-		global $wpdb;
+		global $wpdb, $wp_rewrite;
 		$site_url           = $this->context->get_reference_site_url();
+		$product_type       = Product_Post_Type::get();
+		$product_post_type  = $product_type ? $product_type->name : null;
 		$woocommerce_active = class_exists( 'WooCommerce' );
 
 		$inline_data = array(
@@ -874,7 +897,9 @@ final class Assets {
 			'storagePrefix'        => $this->get_storage_prefix(),
 			'wpPrivacyURL'         => get_privacy_policy_url(),
 			'referenceDate'        => Date::reference_date(),
-			'productPostType'      => $this->get_product_post_type(),
+			'productPostType'      => $product_post_type,
+			'productPathPrefix'    => $this->get_post_type_path_prefix( $product_post_type ),
+			'usingPlainPermalinks' => ! $wp_rewrite->using_permalinks(),
 			'wooCommerceActive'    => $woocommerce_active,
 			'wooCommerceInstalled' => $woocommerce_active || Plugin_Status::is_plugin_installed( 'woocommerce/woocommerce.php' ),
 		);
@@ -989,6 +1014,7 @@ final class Assets {
 	 * Gets the inline dashboard sharing data.
 	 *
 	 * @since 1.49.0
+	 * @since 1.192.0 Outputs `settings` as an object, also when no module has sharing settings.
 	 *
 	 * @return array The dashboard sharing inline data to be output.
 	 */
@@ -1008,8 +1034,10 @@ final class Assets {
 			}
 		}
 
-		$settings                = new Module_Sharing_Settings( new Options( $this->context ) );
-		$inline_data['settings'] = $settings->get();
+		$settings = new Module_Sharing_Settings( new Options( $this->context ) );
+		// Cast to an object so that empty settings are output as `{}` and not `[]`,
+		// because JS adds module keys to this value when sharing settings change.
+		$inline_data['settings'] = (object) $settings->get();
 
 		/**
 		 * Filters the dashboard sharing inline data to pass to JS.
@@ -1060,7 +1088,7 @@ final class Assets {
 
 		$admin_data = array(
 			'siteURL'      => esc_url_raw( $site_url ),
-			'resetSession' => $input->filter( INPUT_GET, 'googlesitekit_reset_session', FILTER_VALIDATE_BOOLEAN ),
+			'resetSession' => $input->filter( INPUT_GET, 'googlesitekit_reset_session', FILTER_VALIDATE_BOOLEAN ), // @phpstan-ignore siteKit.nonceVerification (Read-only; changes nothing on the site.)
 		);
 
 		return array(
@@ -1109,7 +1137,7 @@ final class Assets {
 		return array(
 			'connectedModules' => array_keys( $connected_modules ),
 			'pluginVersion'    => GOOGLESITEKIT_VERSION,
-			'resetSession'     => (bool) $this->context->input()->filter( INPUT_GET, 'googlesitekit_reset_session', FILTER_VALIDATE_BOOLEAN ),
+			'resetSession'     => (bool) $this->context->input()->filter( INPUT_GET, 'googlesitekit_reset_session', FILTER_VALIDATE_BOOLEAN ), // @phpstan-ignore siteKit.nonceVerification (Read-only; changes nothing on the site.)
 			'userID'           => get_current_user_id(),
 		);
 	}
@@ -1243,27 +1271,44 @@ final class Assets {
 	}
 
 	/**
-	 * Gets the product post type.
+	 * Gets the path that the URL of every post of a post type starts with.
 	 *
-	 * @since 1.116.0
+	 * The part of the post type's permalink structure before its first rewrite
+	 * tag, such as `product/` in `product/%product%`, is the same in the URL of
+	 * every post of the type. The path starts with the path of the reference
+	 * site URL, which the dashboard builds its page links from.
 	 *
-	 * @return string|null The product post type name or null if not present on the website.
+	 * @since 1.191.0
+	 *
+	 * @param string|null $post_type The post type name, or `null` for none.
+	 * @return string|null The path, such as `/product/`, or `null` for no post type, no permalink structure, or a structure that starts with a rewrite tag.
 	 */
-	protected function get_product_post_type() {
-		/**
-		 * Filters the product post type.
-		 *
-		 * @since 1.116.0
-		 *
-		 * @param string $product_post_type The product post type name.
-		 */
-		$product_post_type = apply_filters( 'googlesitekit_product_post_type', 'product' );
-		$product_type      = get_post_type_object( $product_post_type );
+	protected function get_post_type_path_prefix( $post_type ) {
+		global $wp_rewrite;
 
-		if ( $product_type instanceof WP_Post_Type && $product_type->public ) {
-			return $product_post_type;
+		// `get_extra_permastruct()` reads the name as an array key, and PHP 8.5
+		// deprecates `null` as an array key.
+		if ( ! $post_type ) {
+			return null;
 		}
 
-		return null;
+		// On plain permalinks, `get_extra_permastruct()` returns `false` for
+		// every post type.
+		$permastruct = $wp_rewrite->get_extra_permastruct( $post_type );
+
+		if ( ! $permastruct ) {
+			return null;
+		}
+
+		$path = (string) strstr( $permastruct, '%', true );
+
+		if ( '' === trim( $path, '/' ) ) {
+			return null;
+		}
+
+		return URL::parse(
+			trailingslashit( $this->context->get_reference_site_url() ) . ltrim( $path, '/' ),
+			PHP_URL_PATH
+		);
 	}
 }

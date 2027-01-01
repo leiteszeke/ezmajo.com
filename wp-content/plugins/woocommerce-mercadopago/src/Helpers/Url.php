@@ -24,8 +24,6 @@ class Url
      * Get plugin file url
      *
      * @param string $path
-     * @param string $extension
-     * @param bool $ignoreSuffix
      *
      * @return string
      */
@@ -35,19 +33,31 @@ class Url
     }
 
     /**
-     * Get Mercado Pago SDK JS URL based on MP_SDK_ENV (prod, beta, gama).
+     * Get Mercado Pago SDK JS URL based on MP_SDK_ENV (prod, beta, test5 or gama).
      * Override via wp-config.php: define('MP_SDK_ENV', 'beta');
      *
      * @return string
      */
     public function getMercadoPagoSdkUrl(): string
     {
-        $env = defined('MP_SDK_ENV') ? MP_SDK_ENV : 'prod';
+        return $this->getMercadoPagoSdkUrlForEnv(defined('MP_SDK_ENV') ? MP_SDK_ENV : 'prod');
+    }
+
+    /**
+     * Map a supported SDK environment to its fixed URL. Unknown values fall back to prod.
+     *
+     * @param mixed $env
+     *
+     * @return string
+     */
+    public function getMercadoPagoSdkUrlForEnv($env): string
+    {
         $env = is_string($env) ? strtolower(trim($env)) : 'prod';
 
         $urls = [
             'prod' => 'https://sdk.mercadopago.com/js/v2',
             'beta' => 'https://beta-sdk.mercadopago.com/js/v2',
+            'test5' => 'https://beta-sdk.mercadopago.com/test5/js/v2',
             'gama' => 'https://beta-sdk.mercadopago.com/gama/js/v2',
         ];
 
@@ -59,7 +69,6 @@ class Url
      * Get plugin css asset file url
      *
      * @param string $fileName
-     * @param bool $useExternal
      *
      * @return string
      */
@@ -73,7 +82,6 @@ class Url
      * Get plugin js asset file url
      *
      * @param string $fileName
-     * @param bool $useExternal
      *
      * @return string
      */
@@ -98,6 +106,13 @@ class Url
     public function getCurrentPage(): string
     {
         return isset($_GET['page']) ? Form::sanitizedGetData('page') : '';
+    }
+
+    public function getCurrentAdminScript(): string
+    {
+        global $pagenow;
+
+        return is_string($pagenow) ? $pagenow : '';
     }
 
     /**

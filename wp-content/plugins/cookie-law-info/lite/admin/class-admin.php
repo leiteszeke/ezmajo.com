@@ -34,6 +34,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Admin {
 
 	/**
+	 * Cached in place of the plan when the plugin-row lookup fails, so the failure is not retried on every load.
+	 */
+	const PLAN_LOOKUP_FAILED = 'lookup_failed';
+
+	/**
 	 * The ID of this plugin.
 	 *
 	 * @since    3.0.0
@@ -127,6 +132,7 @@ class Admin {
 		add_filter( 'admin_body_class', array( $this, 'admin_body_classes' ) );
 		// Hide the unrelated admin notices.
 		add_action( 'admin_print_scripts', array( $this, 'hide_admin_notices' ) );
+		add_action( 'admin_notices', array( $this, 'show_allowed_origins_notice' ) );
 		add_filter( 'plugin_action_links_' . CLI_PLUGIN_BASENAME, array( $this, 'plugin_action_links' ) );
 		if ( $this->vite_dev ) {
 			add_action( 'admin_head', array( $this, 'inject_vite_preamble' ) );
@@ -164,7 +170,7 @@ class Admin {
 	 * Add review notice if the plugin has been installed long enough.
 	 */
 	public function add_review_notice() {
-		$expiry   = 60 * DAY_IN_SECONDS;
+		$expiry   = 30 * DAY_IN_SECONDS;
 		$settings = new \CookieYes\Lite\Admin\Modules\Settings\Includes\Settings();
 		$installed = $settings->get_installed_date();
 		if ( $installed && ( $installed + $expiry > time() ) ) {
@@ -199,6 +205,7 @@ class Admin {
 			'languages',
 			'gcm',
 			'affiliate_banner',
+			'bfcm_banner',
 			'dashboard_widget',
 			'connect_banner',
 		);
@@ -257,7 +264,7 @@ class Admin {
 			$is_onboarding_path = 'cookie-law-info-wizard' === $current_page; // phpcs:ignore WordPress.Security.NonceVerification
 
 			// On these pages, or during these events, postpone the redirect.
-			if ( wp_doing_ajax() || is_network_admin() || ! current_user_can( 'manage_options' ) ) {
+			if ( wp_doing_ajax() || is_network_admin() || ! cky_current_user_can_manage() ) {
 				$do_redirect = false;
 			}
 
@@ -323,6 +330,7 @@ class Admin {
 						'pricingUrl' => CKY_APP_URL . '/plans-list',
 						'checkoutUrl'=> CKY_APP_URL . '/trial',
 						'planSelectionUrl' => CKY_APP_URL . '/wp-plan-selector',
+						'allowedOrigins'   => self::get_allowed_app_origins(),
 					),
 					'path'         => array(
 						'base'  => plugin_dir_path( __FILE__ ),
@@ -392,10 +400,16 @@ class Admin {
 			'ckyAppMenus',
 			$this->get_registered_menus( true )
 		);
+		$app_notices = $notice->get();
+		// The review notice is for administrators only (<CkyReviewNotice /> renders when it is
+		// present). A user granted manage_cookieyes must not see it, nor dismiss it for the site.
+		if ( ! current_user_can( 'manage_options' ) ) {
+			unset( $app_notices['review_notice'] );
+		}
 		wp_localize_script(
 			$global_script,
 			'ckyAppNotices',
-			$notice->get()
+			$app_notices
 		);
 		wp_localize_script(
 			$global_script,
@@ -413,6 +427,125 @@ class Admin {
 			Review_Request::get_for_app()
 		);
 
+	}
+
+	/**
+	 * Extra web app origins the connect flow accepts messages from, besides the
+	 * CKY_APP_URL origin.
+	 *
+	 * Read only from the CKY_APP_ALLOWED_ORIGINS constant (wp-config.php), never
+	 * from an option: the connect message carries the website token, so the list
+	 * must not be editable from wp-admin. Comma-separated, exact origins only —
+	 * an entry with a wildcard, path, query, fragment or credentials is dropped.
+	 * Empty when the constant is not defined.
+	 *
+	 * @return string[] Normalised origins, e.g. array( 'https://qa3.example.com' ).
+	 */
+	private static function get_allowed_app_origins() {
+		if ( ! defined( 'CKY_APP_ALLOWED_ORIGINS' ) ) {
+			return array();
+		}
+		if ( ! is_string( CKY_APP_ALLOWED_ORIGINS ) ) {
+			self::log_allowed_origins_error( 'CKY_APP_ALLOWED_ORIGINS must be a comma-separated string; the constant is ignored.' );
+			return array();
+		}
+		$origins = array();
+		foreach ( explode( ',', CKY_APP_ALLOWED_ORIGINS ) as $entry ) {
+			$entry = trim( $entry );
+			if ( '' === $entry ) {
+				continue;
+			}
+			$reason = self::allowed_origin_rejection( $entry );
+			if ( '' !== $reason ) {
+				self::log_allowed_origins_error( sprintf( 'CKY_APP_ALLOWED_ORIGINS entry "%s" ignored: %s.', $entry, $reason ) );
+				continue;
+			}
+			$parts  = wp_parse_url( $entry );
+			$scheme = strtolower( $parts['scheme'] );
+			$origin = $scheme . '://' . strtolower( $parts['host'] );
+			if ( isset( $parts['port'] ) ) {
+				$origin .= ':' . (int) $parts['port'];
+			}
+			$origins[] = $origin;
+		}
+		return array_values( array_unique( $origins ) );
+	}
+
+	/**
+	 * Why a CKY_APP_ALLOWED_ORIGINS entry is not an exact http(s) origin, or ''
+	 * when it is one.
+	 *
+	 * @param string $entry Trimmed, non-empty entry.
+	 * @return string
+	 */
+	private static function allowed_origin_rejection( $entry ) {
+		if ( false !== strpos( $entry, '*' ) ) {
+			return 'wildcards are not allowed';
+		}
+		$parts = wp_parse_url( $entry );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return 'not a URL with a scheme and host (separate entries with commas)';
+		}
+		$scheme = strtolower( $parts['scheme'] );
+		if ( 'https' !== $scheme && 'http' !== $scheme ) {
+			return 'only http and https are allowed';
+		}
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return 'credentials are not allowed';
+		}
+		if ( isset( $parts['query'] ) || isset( $parts['fragment'] ) ) {
+			return 'a query or fragment is not allowed';
+		}
+		if ( isset( $parts['path'] ) && '' !== $parts['path'] && '/' !== $parts['path'] ) {
+			return 'a path is not allowed';
+		}
+		return '';
+	}
+
+	/**
+	 * Log a CKY_APP_ALLOWED_ORIGINS problem when WP_DEBUG is on, so a mistyped
+	 * value does not fail silently as "plugin not connected".
+	 *
+	 * @param string $message Message.
+	 * @return void
+	 */
+	private static function log_allowed_origins_error( $message ) {
+		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+			error_log( 'CookieYes: ' . $message ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Debug-only configuration warning.
+		}
+	}
+
+	/**
+	 * Warn administrators on the Dashboard and Plugins screens that the connect
+	 * flow trusts extra origins. CKY_APP_ALLOWED_ORIGINS is meant for test sites;
+	 * this keeps a value copied onto a live site (e.g. a cloned staging
+	 * wp-config.php) from going unnoticed. CookieYes's own screens strip other
+	 * admin notices, so it is shown on these core screens instead.
+	 *
+	 * @return void
+	 */
+	public function show_allowed_origins_notice() {
+		if ( ! current_user_can( 'manage_options' ) || ! function_exists( 'get_current_screen' ) ) {
+			return;
+		}
+		$screen = get_current_screen();
+		if ( ! $screen || ! in_array( $screen->id, array( 'dashboard', 'plugins' ), true ) ) {
+			return;
+		}
+		$origins = self::get_allowed_app_origins();
+		if ( empty( $origins ) ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-warning"><p>%s</p></div>',
+			esc_html(
+				sprintf(
+					/* translators: %s: comma-separated list of web app origins. */
+					__( 'CookieYes: CKY_APP_ALLOWED_ORIGINS in wp-config.php lets the connect flow accept the website token from %s. This is meant for test sites only; remove it on a live site.', 'cookie-law-info' ),
+					implode( ', ', $origins )
+				)
+			)
+		);
 	}
 
 	/**
@@ -448,7 +581,7 @@ class Admin {
 	 * @return void
 	 */
 	public function admin_menu() {
-		$capability = 'manage_options';
+		$capability = cky_manage_capability();
 		$slug       = 'cookie-law-info';
 
 		$hook = add_menu_page(
@@ -887,7 +1020,7 @@ class Admin {
 		if ( CLI_PLUGIN_BASENAME !== $plugin ) {
 			return;
 		}
-		if ( wp_doing_ajax() || is_network_admin() || ! current_user_can( 'manage_options' ) ) {
+		if ( wp_doing_ajax() || is_network_admin() || ! cky_current_user_can_manage() ) {
 			return;
 		}
 		wp_safe_redirect( admin_url( 'admin.php?page=cookie-law-info' ) );
@@ -910,21 +1043,58 @@ class Admin {
 	 * @return array
 	 */
 	public function plugin_action_links( $links ) {
-		$settings = Settings::get_instance();
-		$notice   = Notice::get_instance();
-		if ( $settings->is_connected() && ! $notice->is_dismissed( 'affiliate_banner' ) ) {
-			$info = Controller::get_instance()->get_info();
-			if ( ! is_wp_error( $info ) && is_array( $info ) ) {
-				$plan = isset( $info['plan'] ) && is_array( $info['plan'] ) ? $info['plan'] : array();
-				$name = isset( $plan['name'] ) ? $plan['name'] : '';
-				if ( 'Agency' !== $name ) {
-					$links[] = '<a href="https://www.cookieyes.com/partners/affiliates/onboarding/?ref=aiaflwp" target="_blank">' . esc_html__( 'Affiliate Program', 'cookie-law-info' ) . '</a>';
-				}
+		$settings  = Settings::get_instance();
+		$notice    = Notice::get_instance();
+		$connected = $settings->is_connected();
+		$plan      = $connected ? $this->get_connected_plan() : null;
+		if ( is_array( $plan ) && ! $notice->is_dismissed( 'affiliate_banner' ) ) {
+			if ( 'Agency' !== $plan['name'] ) {
+				$links[] = '<a href="https://www.cookieyes.com/partners/affiliates/onboarding/?ref=aiaflwp" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Affiliate Program', 'cookie-law-info' ) . '</a>';
 			}
 		}
-		$links[] = '<a href="https://www.cookieyes.com/support/" target="_blank">' . esc_html__( 'Support', 'cookie-law-info' ) . '</a>';
-		$links[] = '<a href="' . get_admin_url( null, 'admin.php?page=cookie-law-info' ) . '">' . esc_html__( 'Settings', 'cookie-law-info' ) . '</a>';
+		// Paid web app accounts keep the CookieYes support portal; free and standalone installs go to the WordPress.org forum.
+		// 'plan_f' is the legacy "Free Plugin" plan, which legacy sites keep when they connect through this plugin.
+		$plan_slug   = is_array( $plan ) && '' !== $plan['slug'] ? $plan['slug'] : $settings->get_plan();
+		$is_paid     = $connected && ! empty( $plan_slug ) && ! in_array( strtolower( (string) $plan_slug ), array( 'free', 'plan_f' ), true );
+		$support_url = $is_paid ? 'https://www.cookieyes.com/support/' : 'https://wordpress.org/support/plugin/cookie-law-info/#new-topic-0';
+		$links[]     = '<a href="' . esc_url( $support_url ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Support', 'cookie-law-info' ) . '</a>';
+		$links[]     = '<a href="' . esc_url( get_admin_url( null, 'admin.php?page=cookie-law-info' ) ) . '">' . esc_html__( 'Settings', 'cookie-law-info' ) . '</a>';
 		return array_reverse( $links );
+	}
+
+	/**
+	 * Plan of the connected web app account, for the plugin row links.
+	 *
+	 * Cached for an hour so the Installed Plugins page does not call the web app on every load; every
+	 * successful plan fetch (Controller::get_app_info()) refreshes it. A failed lookup is remembered for a
+	 * few minutes so an unreachable web app does not hold every page load for the full timeout.
+	 *
+	 * @return array|null Array with 'slug' and 'name', or null when the web app could not be reached.
+	 */
+	private function get_connected_plan() {
+		$controller = Controller::get_instance();
+		$cache_key  = $controller->get_plan_cache_key();
+		$plan       = get_transient( $cache_key );
+		if ( is_array( $plan ) ) {
+			return $plan;
+		}
+		if ( self::PLAN_LOOKUP_FAILED === $plan ) {
+			return null;
+		}
+		// Short timeout for this call only; the controller is shared, so put back whatever was set before.
+		$previous_timeout = $controller->get_timeout();
+		$controller->set_timeout( 10 );
+		try {
+			$info = $controller->get_app_info();
+		} finally {
+			$controller->set_timeout( $previous_timeout );
+		}
+		if ( is_wp_error( $info ) || ! is_array( $info ) || empty( $info['plan'] ) || ! is_array( $info['plan'] ) ) {
+			set_transient( $cache_key, self::PLAN_LOOKUP_FAILED, 5 * MINUTE_IN_SECONDS );
+			return null;
+		}
+		// get_app_info() has already cached the plan for an hour.
+		return $controller->get_cacheable_plan( $info['plan'] );
 	}
 
 	/**

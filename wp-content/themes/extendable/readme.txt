@@ -1,9 +1,9 @@
 === Extendable ===
 Contributors: extendify, richtabor, colorful-tones
 Requires at least: 6.6
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.1.6
+Stable tag: 2.2.3
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,6 +12,64 @@ License URI: http://www.gnu.org/licenses/gpl-2.0.html
 Extendable is a distinct, dynamic block theme designed as a canvas for your next online venture. Sporting multiple style variations, Extendable is the most expressive block theme yet. Go fresh, bold, bohemian or minimal — with a single click.
 
 == Changelog ==
+
+= 2.2.3 - 2026-12-03 =
+- Added: Dark overlay style for photo covers
+- Updated: Default palette and card colours
+- Fixed: Grids losing a column on desktop in WordPress 7.2
+- Fixed: Masteriyo's open curriculum section number hard to read on some palettes
+- Fixed: Dark overlay style painting over a cover's own overlay settings
+- Fixed: Unreadable links on a light photo cover with a dark palette
+- Fixed: Social icon colours set in the block not showing
+- Fixed: Sticky headers sliding under the admin bar on small tablets
+- Fixed: Header phone number hard to read with light brand colours
+
+= 2.2.2 - 2026-11-24 =
+- Fixed: With animations on, shop products stayed blank after moving to another page of results, and so did posts in a blog list set to change pages without reloading; anything that never gets its animation now shows after 3 seconds
+- Fixed: On dark palettes, hovering a closed section in Masteriyo's course content list hid its title, and the Courses page title could run under the view switch between phone and desktop widths
+- Fixed: With Masteriyo active, every page without course content wrote a notice to the debug log
+
+= 2.2.1 - 2026-11-19 =
+- Added: Masteriyo course pages follow the site's design — its colours, fonts and spacing — and any colour the site owner picked in Masteriyo still wins
+- Added: An `ext-inverse` class that shows a section or card in the page's opposite colours, with default inverse colours so it draws on every palette and colourway
+- Added: Atlas Beacon, Catalina Skyline and Ceadar Peak open WordPress 7.0's own mobile menu — the phone, button or social extra now shows inside it instead of disappearing between 600 and 782px
+- Changed: Catalina Skyline no longer ships default social icons in its bar; add them under Header Extras in the Site Editor
+- Changed: The WordPress emoji script is off, so a visitor's browser no longer fetches emoji images from wordpress.org; on Windows, flag emoji show as two letters
+- Changed: Form fields and the keyboard focus ring keep 3:1 contrast on every palette, and filled shapes keep an edge in high-contrast mode
+- Fixed: A full-screen hero's text could start behind an overlay header on a short screen or when the menu wrapped onto more rows
+- Fixed: WooCommerce's login, register and lost-password fields stayed white on dark palettes, and the variation dropdown drew a black arrow on a dark field
+- Fixed: The top divider of two footers and the bottom line of the sticky header were not drawn
+- Fixed: The floating glass header read warmer than the page behind it on wide-gamut displays, and stayed shrunk to 80% under the zoom-in animation
+- Fixed: A button whose hover changes both colours flashed the wrong text colour while it eased
+- Fixed: The navigation script could stay on an old cached copy after an update
+
+= 2.2.0 - 2026-11-09 =
+- Added: WooCommerce store pages rebuilt on WooCommerce's current blocks — the shop with a product card and a filter sidebar, the product page with its gallery, buy box and details, the cart and mini-cart, checkout, order confirmation, and every My account page
+- Added: Three alternative product page layouts as patterns — thumbnails under the photo, stacked photos with a sticky buy box, and thumbnails beside the photo
+- Added: A designed default look for core blocks — lists, separators, quotes, pullquotes, tables, details, files, video, code, galleries, embeds, footnotes and the playlist — and for the blog and comment blocks
+- Added: Three spacing sizes (8, 24 and 72px); the spacing slider keeps eight choices and every existing size keeps its value
+- Changed: Type sizes, buttons and form fields now follow one set of design tokens — headings come from one type scale and are larger on phones, h5 and h6 are no longer uppercase, body text eases to 16px on phones, and buttons and fields share one set of heights with a visible keyboard focus ring
+- Changed: Older design token names keep working through aliases, so saved content and styles render as before
+- Fixed: Secondary buttons, sunken sections and raised surfaces were unreadable on the dark palettes — Brisbane, Cairo, Coral, Gdansk, Gold, Lime, Limepop, Onyx, Piraeus, Royal and Sunset; on an existing site, choose the palette again to apply the fix
+- Fixed: Text areas, multi-row selects and code blocks turned into capsules when a design uses fully rounded fields
+- Fixed: The mobile menu's close button was cut off at the top of the screen for logged-out visitors
+- Fixed: The dark-header logo filter turned uploaded logos into a blank white block
+
+= 2.1.9 - 2026-08-27 =
+- Added: Four color palettes with matching style variations — Heath, Signal, Marzipan and Butterscotch
+- Changed: Every color palette now sets its own card tints and the text color that reads on them, instead of deriving both from the page background
+- Fixed: Cards on the dark palettes — Brisbane, Cairo, Coral, Gdansk, Gold, Lime, Limepop, Onyx, Piraeus, Royal and Sunset — showed near-white text on a light card, leaving it unreadable
+- Fixed: With the zoom animation on, the whole page stayed shrunk after it finished, instead of returning to full size
+- Fixed: Header logos in the Atlas Beacon, Catalina Skyline and Cedar Peak headers were pinned to a fixed width, which squashed tall or square logos
+
+= 2.1.8 - 2026-08-12 =
+- Added: Design-token layer in theme.json — background tint ladder, text and icon roles — the stable names vibes and color palettes target now that they are served as data
+
+= 2.1.7 - 2026-06-15 =
+- Fixed: Single product template block validation error
+- Fixed: Glass header dropdown menu being clipped
+- Fixed: Contrast on the glass dark style variation
+- Fixed: Animation performance by batching reads/writes to avoid layout thrash
 
 = 2.1.6 - 2026-05-27 =
 - Fixed: no-title-sticky-header template conflict with Overlay headers

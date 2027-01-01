@@ -15,7 +15,7 @@ class Cookie_Law_Info_Policy_Generator_Ajax extends Cookie_Law_Info_Cli_Policy_G
 	*/
 	public function ajax_policy_generator() {
 		check_ajax_referer( 'cli_policy_generator', 'security' );
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! cky_current_user_can_manage() ) {
 			wp_die( esc_html__( 'You do not have sufficient permission to perform this operation', 'cookie-law-info' ) );
 		}
 		$out               = array(
@@ -80,6 +80,15 @@ class Cookie_Law_Info_Policy_Generator_Ajax extends Cookie_Law_Info_Cli_Policy_G
 		}
 		$page_id                    = isset( $_POST['page_id'] ) ? absint( $_POST['page_id'] ) : 0;
 		$enable_webtofee_powered_by = isset( $_POST['enable_webtofee_powered_by'] ) ? absint( $_POST['enable_webtofee_powered_by'] ) : 0;
+		// The page ID comes from the request, and this screen is open to users who hold only the CookieYes
+		// capability. Saving overwrites that page as a draft, so it takes the right to edit that page (or,
+		// for a new one, to create pages), and the ID must be a page: a post would be turned into one.
+		if ( ! $this->can_save_policy_page( $page_id ) ) {
+			return array(
+				'response' => false,
+				'er'       => __( 'You do not have sufficient permission to perform this operation', 'cookie-law-info' ),
+			);
+		}
 		$id                         = wp_insert_post(
 			array(
 				'ID'           => $page_id, // if ID is zero it will create new page otherwise update
@@ -99,6 +108,23 @@ class Cookie_Law_Info_Policy_Generator_Ajax extends Cookie_Law_Info_Cli_Policy_G
 			$out['url'] = get_edit_post_link( $id );
 		}
 		return $out;
+	}
+
+	/**
+	 * Whether the current user may save the generated policy into this page.
+	 *
+	 * @param int $page_id The page to overwrite, or 0 to create a new page.
+	 * @return bool
+	 */
+	private function can_save_policy_page( $page_id ) {
+		if ( ! $page_id ) {
+			return current_user_can( 'edit_pages' );
+		}
+		$page = get_post( $page_id );
+		if ( ! $page || 'page' !== $page->post_type ) {
+			return false;
+		}
+		return current_user_can( 'edit_post', $page_id );
 	}
 
 	/*

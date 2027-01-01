@@ -3,9 +3,9 @@ Contributors: tillkruess
 Donate link: https://github.com/sponsors/tillkruss
 Tags: redis, object cache, caching, performance, relay
 Requires at least: 4.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.2
-Stable tag: 3.0.0
+Stable tag: 3.1.2
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -61,12 +61,53 @@ Redis Object Cache has various WP CLI commands, for more information run `wp hel
 
 == Changelog ==
 
+= 3.1.2 =
+
+- Added `redis_cache_dropin_connected` action
+- Added [`redis_cache_danger_continue_without_redis_and_corrupt_data`](https://github.com/rhubarbgroup/redis-cache/blob/develop/FAQ.md#how-do-i-handle-redis-server-outages) filter
+- Require the Redis manager capability and a dedicated nonce for Admin Bar cache flushes
+- Fixed an uncaught error when a Lua flush with Predis cannot reach Redis
+
+= 3.1.1 =
+
+- Reconnect and retry a failed read once per request, so a dropped connection during a failover no longer shows the error screen
+- Fixed a fatal error instead of the Redis error screen when a multi-key write or delete fails on a dropped connection
+- Take the Cloudways key prefix from the installation path instead of a request header
+- Fixed selective flushes flushing the whole database when the key prefix is `0`
+
+= 3.1.0 =
+
+- Removed the deprecated and risky `WP_REDIS_GRACEFUL` behavior
+- Only allow alphanumeric characters in the Cloudways key prefix
+- Fail with a Redis error when `WP_REDIS_IGBINARY` is enabled but igbinary isn't loaded
+- Fixed PhpRedis ignoring `WP_REDIS_DATABASE` when using `WP_REDIS_SHARDS`
+- Fixed PhpRedis Cluster group flushes ignoring configured credentials and TLS settings
+- Fixed a rare fatal error when `advanced-cache.php` loads the drop-in early
+- Fixed a few group and selective flushing issues
+
+= 3.0.2 =
+
+- Show Admin Bar node on mobile (disable using `WP_REDIS_DISABLE_MOBILE_ADMINBAR`)
+- Fixed PHP 8.6 deprecation notice in Predis
+- Fixed authentication when using `WP_REDIS_SHARDS`
+
+= 3.0.1 =
+
+- Run `INFO` only when needed
+- Skip `SELECT 0` calls when probing
+- Support CSP nonce for admin bar script/styles
+- Reduce memory footprint when metrics are enabled
+- Added `WP_REDIS_DISABLE_DROPIN_MODS_CHECK` constant
+- Fixed rare group/selective flushing error when using `WP_REDIS_SHARDS`
+
+
 = 3.0.0 =
 
 - Allow Predis v3.0 as a Composer dependency
 - Upgraded bundled Predis library to v2.4.1
 - Upgraded ApexCharts to v4.7.0
 - Indicate when the cache is disabled via the `WP_REDIS_DISABLED` constant
+- Support persistent connections via the `WP_REDIS_PERSISTENT` constant
 - Added `WP_REDIS_CHART_COLOR` constant
 - Added `WP_REDIS_LOAD_APEXCHARTS` constant
 - Fixed `wp_cache_replace()` writing keys that don't exist and misreporting its result

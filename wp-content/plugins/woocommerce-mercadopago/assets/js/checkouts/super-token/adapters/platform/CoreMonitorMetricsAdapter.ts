@@ -1,9 +1,11 @@
 import type { MetricsPort } from '@super-token/ports';
 import type { RawMpSdkInstance, SuperTokenBundleParams } from '@super-token/types/external-globals';
 import { sendToCoreMonitor } from './coreMonitorPayload';
+import { SUPER_TOKEN_AB_VARIANT_NOT_AVAILABLE } from './constants';
 import type { CoreMonitorPayload } from './coreMonitorPayload';
 import { MelidataAdapter } from './MelidataAdapter';
-import { SUPER_TOKEN_ALLOWED_VARIANTS, SUPER_TOKEN_VARIANT_COOKIE } from '@super-token/adapters/platform/constants';
+import { getCheckoutTelemetryContext } from './checkoutTelemetryContext';
+import type { CheckoutTelemetryContext } from './checkoutTelemetryContext';
 import type { RestoreErrorReason } from '@super-token/useCases/RestorePreloadedPaymentMethod';
 import {
   toTelemetryErrorMessage,
@@ -55,6 +57,18 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
 
   private readonly resolveSdk: () => RawMpSdkInstance | undefined;
   private readonly melidata: MelidataAdapter;
+  private telemetryContext?: CheckoutTelemetryContext;
+
+  captureTelemetry(context?: CheckoutTelemetryContext): this {
+    const captured = Object.create(this) as this;
+    const snapshot = context ?? this.telemetryContext ?? getCheckoutTelemetryContext();
+    captured.telemetryContext = Object.freeze({
+      checkout_row: snapshot.checkout_row,
+      ab_variant: snapshot.ab_variant === 'cho_pro_A' || snapshot.ab_variant === 'cho_pro_B'
+        ? snapshot.ab_variant : 'not_available',
+    });
+    return captured;
+  }
 
   constructor(
     sdk: RawMpSdkInstance | undefined | (() => RawMpSdkInstance | undefined),
@@ -87,28 +101,6 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
     return 'prod';
   }
 
-  // Reads the A/B experiment the loader set on the `mp_st_variant` cookie, so every metric
-  // carries which variant the buyer saw. Preserved 1:1 from the legacy `getAbVariant`:
-  // anything other than v2/v2.1 (including a missing cookie) reports 'unknown'.
-  private getAbVariant(): string {
-    const match =
-      typeof document !== 'undefined'
-        ? document.cookie.match(new RegExp('(?:^|;\\s*)' + SUPER_TOKEN_VARIANT_COOKIE + '=([^;]+)'))
-        : null;
-    // decodeURIComponent throws on a malformed cookie (e.g. a stray '%'); this runs inside
-    // sendMetric during checkout orchestration, so a bad cookie must not abort it. Guard like
-    // the legacy getAbVariant did and fall back to 'unknown'.
-    let variant = 'unknown';
-    if (match) {
-      try {
-        variant = decodeURIComponent(match[1]);
-      } catch {
-        variant = 'unknown';
-      }
-    }
-    return SUPER_TOKEN_ALLOWED_VARIANTS[variant] === true ? variant : 'unknown';
-  }
-
   private buildPayload(value: unknown, message: string, errorCode: string | null = null): CoreMonitorPayload {
     const details: CoreMonitorPayload['details'] = {
       site_id: this.SITE_ID,
@@ -116,7 +108,7 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
       sdk_instance_id: this.getSdkInstanceId(),
       cust_id: this.CUST_ID,
       js_version: this.SUPER_TOKEN_JS_VERSION,
-      ab_variant: this.getAbVariant(),
+      ...(this.telemetryContext ?? getCheckoutTelemetryContext()),
     };
 
     if (errorCode) {
@@ -138,7 +130,13 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
   }
 
   sendMetric(metricName: string, value: unknown, message: string, errorCode: string | null = null): void {
-    sendToCoreMonitor(metricName, this.buildPayload(value, message, errorCode));
+    const payload = this.buildPayload(value, message, errorCode);
+    const { checkout_row: row, ab_variant: variant, sdk_instance_id: sdkId } = payload.details;
+    const isCheckoutProExperiment = row === 'chopro' || variant === 'cho_pro_A' || variant === 'cho_pro_B';
+    if (isCheckoutProExperiment && sdkId === 'Unknown') {
+      payload.details.sdk_instance_id = 'not_available';
+    }
+    sendToCoreMonitor(metricName, payload);
   }
 
   private normalizeErrorMessage(error: unknown): string {
@@ -174,6 +172,40 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
 
   errorToGetAccountPaymentMethods(error: unknown): void {
     this.errorWith('error_to_get_account_payment_methods', this.CUSTOM_CHECKOUT_STEPS.LOAD_SUPER_TOKEN, error);
+  }
+
+  /** The shared eligibility load also supplies Smart Pix; capture before its error becomes null. */
+  smartPixEligibilityFailure(error: unknown, secrets: readonly string[]): void {
+    const config = (window as unknown as {
+      wc_mercadopago_smart_pix_params?: { site_id?: string; standalone_bridge?: string };
+    }).wc_mercadopago_smart_pix_params;
+    if (config?.site_id !== 'MLB' || config.standalone_bridge !== 'disabled') return;
+    const fields: Record<string, string | number> = {};
+    if (error && typeof error === 'object') {
+      for (const key of ['name', 'code', 'errorCode', 'message', 'description', 'status']) {
+        try {
+          const value = (error as Record<string, unknown>)[key];
+          if (typeof value === 'string' || typeof value === 'number') fields[key] = value;
+        } catch { /* SDK getters are optional diagnostics. */ }
+      }
+    }
+    let message = this.normalizeErrorMessage(typeof error === 'string' ? error : JSON.stringify(fields));
+    // An empty method list is valid unavailability, not an SDK eligibility exception.
+    if (error === 'EMPTY_ACCOUNT_PAYMENT_METHODS' || fields.message === 'EMPTY_ACCOUNT_PAYMENT_METHODS') return;
+    secrets.forEach((secret) => {
+      if (secret) message = message.split(secret).join('[REDACTED]');
+    });
+    const payload = this.buildPayload('1', message.slice(0, 4096));
+    // This shared diagnostic belongs to Smart Pix, not the Super Token row experiment.
+    delete payload.details.checkout_row;
+    payload.details.ab_variant = SUPER_TOKEN_AB_VARIANT_NOT_AVAILABLE;
+    payload.details.event = 'eligibility_failed';
+    const code = String(fields.errorCode || fields.code || '');
+    payload.details.reason = /^[A-Za-z0-9][A-Za-z0-9_./ -]{0,127}$/.test(code)
+      ? code.toLowerCase() : 'sdk_code_unavailable';
+    if (payload.details.sdk_instance_id === 'Unknown') delete payload.details.sdk_instance_id;
+    // no-mse: rule=sensitive-logging reason="Selected redacted SDK diagnostic"
+    sendToCoreMonitor('smart_pix_checkout_error', payload);
   }
 
   errorToUpdateSecurityCode(error: unknown, paymentMethod: { id: string } | null): void {
@@ -326,6 +358,11 @@ export class CoreMonitorMetricsAdapter implements MetricsPort {
 
   cannotGetFastPaymentToken(): void {
     this.successBoolean('cannot_get_fast_payment_token');
+  }
+
+  /** Value: the store language; message: the credential site it diverges from (site_id is in the details too). */
+  storeLanguageDivergesFromSite(storeLanguage: string, siteId: string): void {
+    this.sendMetric('super_token_store_language_divergence', storeLanguage, siteId.toUpperCase());
   }
 
   installmentsFilled(paymentMethodType: string): void {

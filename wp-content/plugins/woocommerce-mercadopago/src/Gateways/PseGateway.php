@@ -220,9 +220,9 @@ class PseGateway extends AbstractGateway
 
         $this->transaction = new PseTransaction($this, $order, $checkout);
 
-        $response = $this->transaction->createPayment();
+        $response = $this->createPaymentForOrder($order);
 
-        if (is_array($response) && array_key_exists('status', $response)) {
+        if ($this->hasPaymentStatus($response)) {
             $this->mercadopago->orderMetadata->updatePaymentsOrderMetadata($order, ['id' => $response['id']]);
             $this->handleWithRejectPayment($response);
             if (

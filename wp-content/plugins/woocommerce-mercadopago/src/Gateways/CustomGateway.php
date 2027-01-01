@@ -4,16 +4,21 @@ namespace MercadoPago\Woocommerce\Gateways;
 
 use Exception;
 use MercadoPago\Woocommerce\Exceptions\InvalidCheckoutDataException;
+use MercadoPago\Woocommerce\Exceptions\RejectedPaymentException;
 use MercadoPago\Woocommerce\Helpers\Arrays;
+use MercadoPago\Woocommerce\Helpers\CheckoutProRecovery;
 use MercadoPago\Woocommerce\Helpers\Form;
 use MercadoPago\Woocommerce\Helpers\Numbers;
 use MercadoPago\Woocommerce\Transactions\CustomTransaction;
 use MercadoPago\Woocommerce\Transactions\WalletButtonTransaction;
 use MercadoPago\Woocommerce\Exceptions\ResponseStatusException;
-use MercadoPago\PP\Sdk\Exceptions\ApiException;
+use MercadoPago\Woocommerce\Api\Core\Exceptions\ApiException;
 use MercadoPago\Woocommerce\Helpers\Device;
 use MercadoPago\Woocommerce\Helpers\SubscriptionsHelper;
 use MercadoPago\Woocommerce\Helpers\WebhookUrl;
+use MercadoPago\Woocommerce\Hooks\Scripts;
+use MercadoPago\Woocommerce\Order\CheckoutProGiftCardAmounts;
+use MercadoPago\Woocommerce\SmartPix\Adapters\Telemetry\SmartPixEnvironment;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -27,6 +32,8 @@ class CustomGateway extends AbstractGateway
 
     public const LOG_SOURCE = 'MercadoPago_CustomGateway';
 
+    public const WALLET_BUTTON_CHECKOUT_TYPE = 'wallet_button';
+
     protected const WALLET_BUTTON_ENABLED_OPTION = 'wallet_button';
 
     protected const WALLET_BUTTON_ENABLED_DEFAULT = 'yes';
@@ -34,6 +41,11 @@ class CustomGateway extends AbstractGateway
     private const SUPER_TOKEN_BUNDLE_HANDLE = 'wc_mercadopago_supertoken';
 
     private const SUPER_TOKEN_REFACTORED_HANDLE = 'wc_mercadopago_supertoken_refactored';
+
+    private const WALLET_BUTTON_PREVIEW_LOCALES = ['en-us', 'es-ar', 'es-cl', 'es-co', 'es-mx', 'pt-br'];
+
+    private const WALLET_BUTTON_PREVIEW_FALLBACK_LOCALE = 'es-mx';
+
 
     /**
      * @const
@@ -106,6 +118,8 @@ class CustomGateway extends AbstractGateway
         'redcompra' => 'Redcompra',
         'visa'      => 'Visa',
     ];
+
+    private bool $distinctSubscriptionPublicKeyApplied = false;
 
     /**
      * CustomGateway constructor
@@ -288,7 +302,7 @@ class CustomGateway extends AbstractGateway
         }
 
         $escaped = esc_js($key);
-        wp_add_inline_script(
+        $applied = wp_add_inline_script(
             'wc_mercadopago_custom_checkout',
             "if (window.wc_mercadopago_custom_checkout_params) {
     window.wc_mercadopago_custom_checkout_params.public_key = '{$escaped}';
@@ -302,6 +316,18 @@ if (typeof MPCheckoutSessionDataRegister !== 'undefined') {
 window.mpSdkInstance = null;",
             'after'
         );
+        $this->distinctSubscriptionPublicKeyApplied = $applied
+            && $key !== $this->mercadopago->sellerConfig->getCredentialsPublicKey();
+    }
+
+    /**
+     * Whether the Super Token runtime is offered on this checkout render. It is dequeued on any
+     * subscription payment context (see dequeueSuperTokenForSubscriptionCheckout()); consumers in
+     * other gateways (Fast Payments in the Checkout Pro row) use the same decision.
+     */
+    public function isSuperTokenAvailable(): bool
+    {
+        return !$this->isSubscriptionPaymentContext();
     }
 
     /**
@@ -331,6 +357,10 @@ window.mpSdkInstance = null;",
             wp_dequeue_script($handle);
             wp_deregister_script($handle);
         }
+
+        // Smart Pix Orders uses the standard credential. Leave conventional Pix available
+        // when the shared browser SDK is switched to a distinct Pre-approval key.
+        $this->mercadopago->hooks->scripts->preserveSmartPixAfterSuperTokenRemoval(!$this->distinctSubscriptionPublicKeyApplied);
     }
 
     /**
@@ -740,6 +770,8 @@ window.mpSdkInstance = null;",
         if (($this->settings['currency_conversion'] ?? 'no') === 'yes') {
             $ratio = $this->mercadopago->helpers->currency->getRatio($this);
             if ($ratio > 0) {
+                // buildCitPayload() uses this property to convert the payment items.
+                $this->ratio = $ratio;
                 $this->mercadopago->orderMetadata->setCurrencyRatioData($order, $ratio);
             } else {
                 $this->mercadopago->logs->file->warning(
@@ -815,6 +847,9 @@ window.mpSdkInstance = null;",
         // subscription, so persisting the ID from a failed CIT would be wrong.
         // Must happen before delegating so the 3DS flow has metadata when it completes.
         if ($subscriptionId !== null && in_array($paymentStatus, ['approved', 'pending', 'in_process'], true)) {
+            if ($paymentId !== null && $payload['transaction']['amount'] > 0) {
+                \MercadoPago\Woocommerce\Order\PaymentAttempt::recordSubscription($order, (string) $paymentId, $payload['transaction'], !$this->mercadopago->storeConfig->isProductionMode());
+            }
             $metaToSet = [
                 '_mp_subscription_id'         => $subscriptionId,
                 '_mp_customer_id'             => $data['customer']['id'] ?? null,
@@ -1016,7 +1051,7 @@ window.mpSdkInstance = null;",
      * Builds the AP v2 CIT payload.
      *
      * @param \WC_Order        $order
-     * @param \WC_Subscription $subscription
+     * @param object           $subscription Subscription-compatible object with optional schedule getters.
      * @param array            $checkout Sanitized POST data from getCheckoutFormData().
      * @return array
      */
@@ -1046,13 +1081,14 @@ window.mpSdkInstance = null;",
         $items             = [];
         $transactionAmount = 0.0;
 
+        /** @var \WC_Order_Item_Product $item */
         foreach ($order->get_items() as $item) {
             $product  = $item->get_product();
             $quantity = $item->get_quantity();
             $title    = $item->get_name() . ' x ' . $quantity;
             $amount   = Numbers::calculateByCurrency(
                 $currency,
-                $item->get_total() + $item->get_total_tax(),
+                (float) $item->get_total() + (float) $item->get_total_tax(),
                 $this->ratio
             );
             $transactionAmount += $amount;
@@ -1060,7 +1096,7 @@ window.mpSdkInstance = null;",
                 'id'          => (string) $item->get_product_id(),
                 'title'       => $title,
                 'description' => $product ? $this->mercadopago->helpers->strings->sanitizeAndTruncateText($product->get_description()) : '',
-                'picture_url' => $product ? (wp_get_attachment_url($product->get_image_id()) ?: '') : '',
+                'picture_url' => $product ? (wp_get_attachment_url((int) $product->get_image_id()) ?: '') : '',
                 'category_id' => $this->mercadopago->storeConfig->getStoreCategory('others'),
                 'unit_price'  => Numbers::formatByCurrency($currency, $amount),
                 'currency_id' => $currency,
@@ -1340,7 +1376,7 @@ window.mpSdkInstance = null;",
         $tokenTest = $fields['subscriptions_access_token_test'] ?? '';
 
         if (!$enabled) {
-            $this->mercadopago->funnel->updateStepPaymentMethods(false);
+            $this->reportValidatedSubscriptionsState($fields);
             return $fields;
         }
 
@@ -1350,7 +1386,7 @@ window.mpSdkInstance = null;",
                 'valid'        => false,
                 'user_message' => __('Please fill in at least one Pre-approval Access Token to activate Recurring Payments.', 'woocommerce-mercadopago'),
             ], 60);
-            $this->mercadopago->funnel->updateStepPaymentMethods(false);
+            $this->reportValidatedSubscriptionsState($fields);
             return $fields;
         }
 
@@ -1391,7 +1427,7 @@ window.mpSdkInstance = null;",
                 'valid'        => false,
                 'user_message' => implode(' | ', $missingMessages),
             ], 60);
-            $this->mercadopago->funnel->updateStepPaymentMethods(false);
+            $this->reportValidatedSubscriptionsState($fields);
             return $fields;
         }
 
@@ -1436,11 +1472,18 @@ window.mpSdkInstance = null;",
             \MercadoPago\Woocommerce\Hooks\Subscriptions::clearCredentialRevokedNotice();
         }
 
-        $this->mercadopago->funnel->updateStepPaymentMethods(
-            ($fields['subscriptions_enabled'] ?? 'no') === 'yes'
-        );
+        $this->reportValidatedSubscriptionsState($fields);
 
         return $fields;
+    }
+
+    private function reportValidatedSubscriptionsState(array $fields): void
+    {
+        if (!$this->mercadopago->hooks->gateway->shouldDeferPaymentMethodsUpdate($this)) {
+            $this->mercadopago->funnel->updateStepPaymentMethods(
+                ($fields['subscriptions_enabled'] ?? 'no') === 'yes'
+            );
+        }
     }
 
     public function displaySubscriptionsValidationNotice(): void
@@ -1599,11 +1642,9 @@ window.mpSdkInstance = null;",
      */
     public function registerSuperTokenStyles()
     {
-        // Single compiled stylesheet serving both A/B variants: the runtime stamps
-        // data-variant on the root and each variant's rules are scoped to it, so one
-        // file covers the shared rules and both variants (no MP_SUPER_TOKEN_VERSION
-        // discriminator on the served file).
-        $this->mercadopago->hooks->scripts->registerCheckoutStyle(
+        // One stylesheet for canonical v2.1, with transitional v2 rules for cached older JS.
+        // The current runtime stamps data-variant="v2.1" on the root.
+        $this->mercadopago->hooks->scripts->registerPaymentFormStyle(
             'wc_mercadopago_supertoken_payment_methods',
             $this->mercadopago->helpers->url->getCssAsset('checkouts/super-token/super-token.bundle'),
         );
@@ -1626,18 +1667,11 @@ window.mpSdkInstance = null;",
         if ($this->isSuperTokenSelfConstruct()) {
             $this->registerSuperTokenStyles();
             $this->registerSuperTokenRefactoredEntry();
-            $this->registerSuperTokenLocalizeParams(self::SUPER_TOKEN_REFACTORED_HANDLE);
             return;
         }
 
-        // Bundle mode (production): the A/B loader selects one refactored per-variant bundle from
-        // the retrocompatible CDN paths; that bundle is the whole runtime, so nothing else is enqueued. This path is
-        // unreachable in unit tests (self-construct early-returns above under the fixed PHPUnit
-        // constant); E2E covers it.
-        // @codeCoverageIgnoreStart
+        // Bundle mode: the loader fetches the complete canonical runtime directly from CDN v1/ (production folder).
         $this->registerSuperTokenBundleFiles();
-        $this->registerSuperTokenLocalizeParams(self::SUPER_TOKEN_BUNDLE_HANDLE);
-        // @codeCoverageIgnoreEnd
     }
 
     /**
@@ -1648,8 +1682,8 @@ window.mpSdkInstance = null;",
      * True (self-construct, bundle off): the TS entry builds and publishes the Super Token
      * instances itself, so only it (plus the styles) is enqueued. Since the legacy v2/v2.1/shared
      * scripts were removed, dev mode always self-constructs.
-     * False (bundle on): the A/B loader selects a refactored per-variant CDN bundle, which is the
-     * whole runtime, so nothing else is enqueued. The unified path remains deferred to TASK-013.
+     * False (bundle on): the loader fetches the whole canonical v2.1 runtime from CDN v1/ (production folder),
+     * so the local entry is not enqueued.
      *
      * @return bool
      */
@@ -1664,14 +1698,16 @@ window.mpSdkInstance = null;",
      * bundle loaded via the loader. Publishes all refactored orchestration entry points to
      * window.*; any still-legacy classes remain as state-holders with delegate cascas.
      *
-     * @codeCoverageIgnore
      * @return void
      */
     private function registerSuperTokenRefactoredEntry(): void
     {
-        $this->mercadopago->hooks->scripts->registerCheckoutScript(
+        $this->mercadopago->hooks->scripts->registerPaymentFormScript(
             self::SUPER_TOKEN_REFACTORED_HANDLE,
-            $this->mercadopago->helpers->url->getPluginFileUrl('build/super-token/bootstrap.ts.js')
+            $this->mercadopago->helpers->url->getPluginFileUrl('build/super-token/bootstrap.ts.js'),
+            $this->getSuperTokenLocalizeData(),
+            [],
+            'wc_mercadopago_supertoken_bundle_params'
         );
     }
 
@@ -1690,26 +1726,15 @@ window.mpSdkInstance = null;",
      */
     private function registerSuperTokenBundleScripts(): void
     {
-        $this->mercadopago->hooks->scripts->registerCheckoutScript(
-            self::SUPER_TOKEN_BUNDLE_HANDLE,
-            $this->mercadopago->helpers->url->getJsAsset('checkouts/super-token-loader')
+        // Same loader handle for both concerns: the server-selected CDN environment (Smart Pix)
+        // and the canonical Super Token runtime data, only where the payment form renders.
+        // Same resolver as PixGateway: WooCommerce test mode keeps the production bundle; only the
+        // explicit server-side MP_SMART_PIX_ENV override selects homologation.
+        $this->mercadopago->hooks->scripts->registerFastPaymentsCheckoutAssets(
+            SmartPixEnvironment::resolve($this->mercadopago->storeConfig) === SmartPixEnvironment::HOMOLOGATION
+                ? Scripts::SMART_PIX_ENV_HOMOLOGATION : Scripts::SMART_PIX_ENV_PRODUCTION,
+            $this->getSuperTokenLocalizeData()
         );
-    }
-
-    /**
-     * Summary of registerSuperTokenLocalizeParams
-     * @return void
-     */
-    private function registerSuperTokenLocalizeParams(string $targetHandle): void
-    {
-        $localizeData = $this->getSuperTokenLocalizeData();
-        if (empty($localizeData)) {
-            return;
-        }
-
-        add_action('wp_enqueue_scripts', function () use ($localizeData, $targetHandle) {
-            wp_localize_script($targetHandle, 'wc_mercadopago_supertoken_bundle_params', $localizeData);
-        });
     }
 
     /**
@@ -1904,86 +1929,90 @@ window.mpSdkInstance = null;",
 
     /**
      * Returns the full array of super token localize data (single source of truth).
-     * Used by getSuperTokenLocalizeParams() for the bundle script.
+     * Passed to the payment-form script registration in both loading modes.
      *
      * @return array<string, mixed>
      */
     private function getSuperTokenLocalizeData(): array
     {
+        $superTokenTranslations = $this->mercadopago->storeTranslations->superTokenCheckout;
+
         return [
                 'plugin_version' => MP_VERSION,
                 'platform_version' => $this->mercadopago->woocommerce->version,
                 'site_id' => $this->countryConfigs['site_id'],
                 'location' => '/checkout',
                 'self_construct' => $this->isSuperTokenSelfConstruct(),
-                // Dev/self-construct: the entry (bootstrap.ts) renders the variant matching this
-                // constant so the DOM lines up with the single stylesheet registerSuperTokenStyles()
-                // serves (both variants scoped by data-variant) — there is no loader cookie in dev
-                // mode. In bundle mode the variant is resolved at runtime inside the bundle
-                // (VariantConfigAdapter), not by the loader.
-                'super_token_version' => MP_SUPER_TOKEN_VERSION,
+                // Tells the CDN bundle that this plugin's catalogs already carry the store-language
+                // copy for every site, so it must not apply its legacy per-site copy override.
+                'store_language_copy' => true,
+                // Explicit store-language source; old SDK locales can be gettext fallbacks.
+                'store_locale' => $this->storeTranslations['locale'],
+                // Tells the CDN bundle that this plugin ships the es_CO catalog, so Colombian stores
+                // can use the Super Token; plugins without it stay on the Custom Checkout.
+                'mco_store_language_copy' => true,
                 'plugin_js_base_url' => $this->mercadopago->helpers->url->getPluginFileUrl('assets/js/'),
                 'theme' => get_stylesheet(),
                 'cust_id' => $this->mercadopago->sellerConfig->getCustIdFromAT(),
                 'current_user_email' => $this->getCheckoutEmailIfAvailable(),
                 'wallet_button_enabled' => $this->getWalletButtonEnabled(),
                 'yellow_wallet_path' => $this->mercadopago->helpers->url->getImageAsset('icons/icon-yellow-wallet'),
-                'yellow_money_path' => $this->mercadopago->helpers->url->getImageAsset('icons/icon-yellow-money'),
+                'yellow_money_path' => $this->mercadopago->helpers->url->getImageAsset('icons/icon-credits-fast-payment.svg'),
                 'white_card_path' => $this->mercadopago->helpers->url->getImageAsset('icons/icon-white-card'),
                 'new_mp_logo_path' => $this->mercadopago->helpers->url->getImageAsset('logos/new-mp-logo'),
                 'mp_logo_blue_path' => $this->mercadopago->helpers->url->getImageAsset('logos/mp-logo-blue'),
                 'mp_logo_dark_path' => $this->mercadopago->helpers->url->getImageAsset('logos/mp-logo-dark'),
-                'saved_cards_title' => $this->storeTranslations['saved_cards_title'],
-                'saved_card_title' => $this->storeTranslations['saved_card_title'],
-                'mp_methods_title' => $this->storeTranslations['mp_methods_title'],
-                'account_money_balance_text' => $this->storeTranslations['account_money_balance_text'],
-                'saved_payment_method_title' => $this->storeTranslations['saved_payment_method_title'],
+                'saved_cards_title' => $superTokenTranslations['saved_cards_title'],
+                'saved_card_title' => $superTokenTranslations['saved_card_title'],
+                'mp_methods_title' => $superTokenTranslations['mp_methods_title'],
+                'account_money_balance_text' => $superTokenTranslations['account_money_balance_text'],
+                'saved_payment_method_title' => $superTokenTranslations['saved_payment_method_title'],
                 'payment_methods_order' => $this->mercadopago->hooks->options->getGatewayOption($this, 'payment_methods_order', 'cards_first'),
                 'payment_methods_thumbnails' => $this->mercadopago->sellerConfig->getPaymentMethodsThumbnails(),
                 'intl' => $this->countryConfigs['intl'],
                 'currency' => $this->countryConfigs['currency'],
-                'payment_methods_list_text' => $this->storeTranslations['payment_methods_list_text'],
-                'payment_methods_list_alt_text' => $this->storeTranslations['payment_methods_list_alt_text'],
-                'last_digits_text' => $this->storeTranslations['last_digits_text'],
-                'new_card_text' => $this->storeTranslations['new_card_text'],
+                'payment_methods_list_text' => $superTokenTranslations['payment_methods_list_text'],
+                'payment_methods_list_alt_text' => $superTokenTranslations['payment_methods_list_alt_text'],
+                'last_digits_text' => $superTokenTranslations['last_digits_text'],
+                'new_card_text' => $superTokenTranslations['new_card_text'],
                 'account_money_text' => $this->storeTranslations['locale'] === 'en-US'
                     ? $this->storeTranslations['account_money_text'] . ' in Mercado&nbsp;Pago'
                     : $this->storeTranslations['account_money_text'],
-                'account_money_wallet_with_investment_text' => $this->storeTranslations['account_money_wallet_with_investment_text'],
-                'account_money_wallet_text' => $this->storeTranslations['account_money_wallet_text'],
-                'account_money_investment_text' => $this->storeTranslations['account_money_investment_text'],
-                'account_money_available_text' => $this->storeTranslations['account_money_available_text'],
-                'interest_free_part_one_text' => $this->storeTranslations['interest_free_part_one_text'],
-                'interest_free_part_two_text' => $this->storeTranslations['interest_free_part_two_text'],
-                'interest_free_option_text' => $this->storeTranslations['interest_free_option_text'],
-                'security_code_input_title_text' => $this->storeTranslations['security_code_input_title_text'],
-                'security_code_placeholder_text_3_digits' => $this->storeTranslations['security_code_placeholder_text_3_digits'],
-                'security_code_placeholder_text_4_digits' => $this->storeTranslations['security_code_placeholder_text_4_digits'],
-                'security_code_tooltip_text_3_digits' => $this->storeTranslations['security_code_tooltip_text_3_digits'],
-                'security_code_tooltip_text_4_digits' => $this->storeTranslations['security_code_tooltip_text_4_digits'],
-                'security_code_error_message_text' => $this->storeTranslations['security_code_error_message_text'],
+                'account_money_wallet_with_investment_text' => $superTokenTranslations['account_money_wallet_with_investment_text'],
+                'account_money_wallet_text' => $superTokenTranslations['account_money_wallet_text'],
+                'account_money_investment_text' => $superTokenTranslations['account_money_investment_text'],
+                'account_money_available_text' => $superTokenTranslations['account_money_available_text'],
+                'interest_free_part_one_text' => $superTokenTranslations['interest_free_part_one_text'],
+                'interest_free_part_two_text' => $superTokenTranslations['interest_free_part_two_text'],
+                'interest_free_option_text' => $superTokenTranslations['interest_free_option_text'],
+                'security_code_input_title_text' => $superTokenTranslations['security_code_input_title_text'],
+                'security_code_placeholder_text_3_digits' => $superTokenTranslations['security_code_placeholder_text_3_digits'],
+                'security_code_placeholder_text_4_digits' => $superTokenTranslations['security_code_placeholder_text_4_digits'],
+                'security_code_tooltip_text_3_digits' => $superTokenTranslations['security_code_tooltip_text_3_digits'],
+                'security_code_tooltip_text_4_digits' => $superTokenTranslations['security_code_tooltip_text_4_digits'],
+                'security_code_error_message_text' => $superTokenTranslations['security_code_error_message_text'],
                 'input_title' => [
-                    'installments' => $this->storeTranslations['card_installments_label'],
+                    'installments' => $superTokenTranslations['card_installments_label'],
                 ],
                 'placeholders' => [
-                    'issuer' => $this->storeTranslations['placeholders_issuer'],
-                    'installments' => $this->storeTranslations['placeholders_installments'],
-                    'cardExpirationDate' => $this->storeTranslations['placeholders_card_expiration_date'],
+                    'issuer' => $superTokenTranslations['placeholders_issuer'],
+                    'installments' => $superTokenTranslations['placeholders_installments'],
+                    'cardExpirationDate' => $superTokenTranslations['placeholders_card_expiration_date'],
                 ],
                 'input_helper_message' => [
                     'installments' => [
-                        'required' => $this->storeTranslations['installments_required'],
-                        'interest_free_option_text' => $this->storeTranslations['interest_free_option_text'],
-                        'bank_interest_hint_text' => $this->storeTranslations['card_installments_interest_text'],
+                        'required' => $superTokenTranslations['installments_required'],
+                        'interest_free_option_text' => $superTokenTranslations['interest_free_option_text'],
+                        'bank_interest_hint_text' => $superTokenTranslations['card_installments_interest_text'],
                     ],
                     'securityCode' => [
-                        'invalid_type' => $this->storeTranslations['input_helper_message_security_code_invalid_type'],
-                        'invalid_length' => $this->storeTranslations['input_helper_message_security_code_invalid_length'],
+                        'invalid_type' => $superTokenTranslations['input_helper_message_security_code_invalid_type'],
+                        'invalid_length' => $superTokenTranslations['input_helper_message_security_code_invalid_length'],
                     ],
                 ],
                 'mercado_pago_card_name' => $this->storeTranslations['mercado_pago_card_name'],
                 'mercado_pago_credit_card_name' => $this->storeTranslations['mercado_pago_credit_card_name'],
-                'consumer_credits_due_date' => $this->storeTranslations['consumer_credits_due_date'],
+                'consumer_credits_due_date' => $superTokenTranslations['consumer_credits_due_date'],
                 'months_abbreviated' => $this->storeTranslations['months_abbreviated'],
                 'mlb_installment_debit_auto_text' => $this->storeTranslations['mlb_installment_debit_auto_text'],
                 'interest_rate_mlb_text' => $this->storeTranslations['interest_rate_mlb_text'],
@@ -2000,16 +2029,17 @@ window.mpSdkInstance = null;",
                 'tna_mla_text' => $this->storeTranslations['tna_mla_text'],
                 'tea_mla_text' => $this->storeTranslations['tea_mla_text'],
                 'fixed_rate_text' => $this->storeTranslations['fixed_rate_text'],
-                'mercadopago_privacy_policy' => str_replace(
+                // The bundle renders this footer with innerHTML: allow only the markup the classic template allows.
+                'mercadopago_privacy_policy' => wp_kses_post(str_replace(
                     '{link}',
                     $this->mercadopago->helpers->links->getPrivacyPolicyLink($this->countryConfigs['site_id']),
-                    $this->storeTranslations['mercadopago_privacy_policy']
-                ),
-                'update_security_code_with_retry_error_text' => $this->storeTranslations['update_security_code_with_retry_error_text'],
-                'update_security_code_no_retry_error_text' => $this->storeTranslations['update_security_code_no_retry_error_text'],
-                'authorize_payment_method_with_retry_error_text' => $this->storeTranslations['authorize_payment_method_with_retry_error_text'],
-                'authorize_payment_method_no_retry_error_text' => $this->storeTranslations['authorize_payment_method_no_retry_error_text'],
-                'select_payment_method_error_text' => $this->storeTranslations['select_payment_method_error_text'],
+                    $superTokenTranslations['mercadopago_privacy_policy']
+                )),
+                'update_security_code_with_retry_error_text' => $superTokenTranslations['update_security_code_with_retry_error_text'],
+                'update_security_code_no_retry_error_text' => $superTokenTranslations['update_security_code_no_retry_error_text'],
+                'authorize_payment_method_with_retry_error_text' => $superTokenTranslations['authorize_payment_method_with_retry_error_text'],
+                'authorize_payment_method_no_retry_error_text' => $superTokenTranslations['authorize_payment_method_no_retry_error_text'],
+                'select_payment_method_error_text' => $superTokenTranslations['select_payment_method_error_text'],
                 'platform_id' => MP_PLATFORM_ID,
                 'public_key' => $this->mercadopago->sellerConfig->getCredentialsPublicKey(),
             ];
@@ -2094,12 +2124,14 @@ window.mpSdkInstance = null;",
     {
         $checkout = $this->getCheckoutFormData($order);
 
+        $checkoutType = $checkout['checkout_type'];
+
         $handlers = [
-            'wallet_button' => fn() => $this->processWalletButtonCheckout($order),
+            self::WALLET_BUTTON_CHECKOUT_TYPE => fn() => $this->processWalletButtonCheckout($order),
             'super_token'   => fn() => $this->mercadopago->superTokenPaymentProcessor->process($this, $order, $checkout),
         ];
 
-        $handler = $handlers[$checkout['checkout_type']] ?? fn() => $this->processCustomCheckout($order, $checkout);
+        $handler = $handlers[$checkoutType] ?? fn() => $this->processCustomCheckout($order, $checkout);
 
         return $handler();
     }
@@ -2128,7 +2160,7 @@ window.mpSdkInstance = null;",
 
         if (empty($missingFields)) {
             $this->transaction = new CustomTransaction($this, $order, $checkout);
-            $response = $this->transaction->createPayment();
+            $response = $this->createPaymentForOrder($order);
 
             $this->mercadopago->orderMetadata->setCustomMetadata($order, $response);
             return $this->handleResponseStatus($order, $response);
@@ -2190,6 +2222,9 @@ window.mpSdkInstance = null;",
     private function getWalletButtonPreviewUrl(): string
     {
         $locale = strtolower($this->storeTranslations['locale']);
+        if (!in_array($locale, self::WALLET_BUTTON_PREVIEW_LOCALES, true)) {
+            $locale = self::WALLET_BUTTON_PREVIEW_FALLBACK_LOCALE;
+        }
 
         return $this->mercadopago->helpers->url->getImageAsset(
             'gateways/wallet-button/preview-' . $locale,
@@ -2209,9 +2244,24 @@ window.mpSdkInstance = null;",
         if ($this->mercadopago->helpers->url->validateQueryVar('wallet_button')) {
             $order = wc_get_order($orderId);
 
-            $this->transaction = new WalletButtonTransaction($this, $order);
-
-            $preference = $this->transaction->createPreference();
+            try {
+                $this->transaction = new WalletButtonTransaction($this, $order, CheckoutProGiftCardAmounts::read($order));
+                $preference = $this->createPreferenceForOrder($order);
+            } catch (InvalidCheckoutDataException $error) {
+                $messageKey = CheckoutProRecovery::errorMessageKey($error);
+                $failure = parent::processReturnFail($error, $messageKey, self::LOG_SOURCE);
+                $message = CheckoutProRecovery::notice(
+                    $failure['message'],
+                    $messageKey,
+                    $order,
+                    $this->mercadopago->storeTranslations->basicCheckout
+                );
+                wc_print_notice($message, 'error');
+                return;
+            }
+            if (isset($preference['id'])) {
+                $this->mercadopago->orderMetadata->addPreferenceId($order, $preference['id']);
+            }
 
             $this->mercadopago->hooks->template->getWoocommerceTemplate(
                 'public/receipt/preference-modal.php',

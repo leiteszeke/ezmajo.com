@@ -148,7 +148,7 @@ class Api extends Rest_Controller {
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => array( $this, 'update_notice' ),
-					'permission_callback' => array( $this, 'create_item_permissions_check' ),
+					'permission_callback' => array( $this, 'update_notice_permissions_check' ),
 					'args'                => $this->get_collection_params(),
 				),
 			)
@@ -160,7 +160,7 @@ class Api extends Rest_Controller {
 				array(
 					'methods'             => WP_REST_Server::CREATABLE,
 					'callback'            => array( $this, 'review_action' ),
-					'permission_callback' => array( $this, 'create_item_permissions_check' ),
+					'permission_callback' => array( $this, 'review_action_permissions_check' ),
 					'args'                => array(
 						'action' => array(
 							'type'     => 'string',
@@ -363,6 +363,22 @@ class Api extends Rest_Controller {
 	}
 
 	/**
+	 * Who may dismiss a notice: anyone who can manage CookieYes, but only administrators for
+	 * the administrator-only review notice.
+	 *
+	 * @param object $request Request.
+	 * @return true|WP_Error
+	 */
+	public function update_notice_permissions_check( $request ) {
+		// Dismissing a notice is site-wide. The review notice is shown to administrators only,
+		// so only they may dismiss it; a user granted manage_cookieyes would hide it from them.
+		if ( 'review_notice' === $request['notice'] && ! current_user_can( 'manage_options' ) ) {
+			return new WP_Error( 'cookieyes_rest_cannot_edit', __( 'Sorry, you are not allowed to edit this resource.', 'cookie-law-info' ), array( 'status' => rest_authorization_required_code() ) );
+		}
+		return $this->create_item_permissions_check( $request );
+	}
+
+	/**
 	 * Update the status of admin notices.
 	 *
 	 * @param object $request Request.
@@ -407,6 +423,20 @@ class Api extends Rest_Controller {
 		Connect_Notice::get_instance()->save_connect_notice( $connect_notice );
 		$response['status'] = true;
 		return rest_ensure_response( $response );
+	}
+
+	/**
+	 * Only administrators may act on the review notice.
+	 *
+	 * @return true|WP_Error
+	 */
+	public function review_action_permissions_check() {
+		// The review state is site-wide, so only administrators may change it: a user granted
+		// manage_cookieyes dismissing it would hide it from every administrator.
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return new WP_Error( 'cookieyes_rest_cannot_edit', __( 'Sorry, you are not allowed to edit this resource.', 'cookie-law-info' ), array( 'status' => rest_authorization_required_code() ) );
+		}
+		return true;
 	}
 
 	/**

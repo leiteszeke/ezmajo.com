@@ -3,6 +3,10 @@
 if ( ! defined( 'WPINC' ) ) {
 	die;
 }
+// Administrator-only, like the update banner that opens these modals.
+if ( ! current_user_can( 'manage_options' ) ) {
+	return;
+}
 $cli_uf_img          = CLI_PLUGIN_URL . 'admin/images/upgrade-flow/';
 $cli_feature_cards   = array(
 	array( 'icon' => 'icon-accessibility.svg',  'title' => __( 'Improved accessibility', 'cookie-law-info' ),         'desc' => __( 'Deliver a more inclusive experience with WCAG-compliant banner design.', 'cookie-law-info' ) ),
@@ -37,6 +41,9 @@ $cli_modal_close_btn = '<button type="button" class="wt-cli-modal-close-btn" ari
 	. '"><img src="' . esc_url( $cli_uf_img . 'close.svg' ) . '" width="20" height="20" alt=""></button>';
 $cli_get_help_link   = '<a href="https://www.cookieyes.com/support/" target="_blank" rel="noopener noreferrer" class="wt-cli-btn-outline">'
 	. esc_html__( 'Get help', 'cookie-law-info' )
+	. '<img src="' . esc_url( $cli_uf_img . 'icon-external-link.svg' ) . '" width="16" height="16" alt=""></a>'
+	. '<a href="https://wordpress.org/support/plugin/cookie-law-info/#new-topic-0" target="_blank" rel="noopener noreferrer" class="wt-cli-btn-outline">'
+	. esc_html__( 'Get help on the forum', 'cookie-law-info' )
 	. '<img src="' . esc_url( $cli_uf_img . 'icon-external-link.svg' ) . '" width="16" height="16" alt=""></a>';
 ?>
 

@@ -111,7 +111,7 @@ class Controller extends Cloud {
 		);
 
 		foreach ( $response['paidPlans'] as $plan ) {
-			$slug = $plan['slug'] ?? '';
+			$slug = isset( $plan['slug'] ) ? $plan['slug'] : '';
 			
 			// Skip if slug is not in our mapping
 			if ( ! isset( $plan_mapping[ $slug ] ) ) {
@@ -128,7 +128,7 @@ class Controller extends Cloud {
 
 			// Add cost for the period
 			if ( isset( $plan['currency'] ) ) {
-				$cost = $plan['cost'] ?? '';
+				$cost = isset( $plan['cost'] ) ? $plan['cost'] : '';
 				$data['plan'][ $plan_name ][ $plan_period ][ $plan['currency'] ] = $cost;
 			}
 		}

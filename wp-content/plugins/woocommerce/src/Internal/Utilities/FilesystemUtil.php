@@ -106,7 +106,7 @@ class FilesystemUtil {
 
 		_doing_it_wrong(
 			__METHOD__,
-			esc_html__( 'WP_Filesystem_Direct could not be loaded. Falling back to the configured FS_METHOD; operations on the uploads directory may fail if FS_METHOD is misconfigured.', 'woocommerce' ),
+			esc_html( 'WP_Filesystem_Direct could not be loaded. Falling back to the configured FS_METHOD; operations on the uploads directory may fail if FS_METHOD is misconfigured.' ),
 			'11.0.0'
 		);
 
@@ -296,21 +296,77 @@ class FilesystemUtil {
 	public static function validate_upload_file_path( string $path ): void {
 		$wp_filesystem = self::get_wp_filesystem_direct();
 
-		// File must exist and be readable.
-		$is_valid_file = $wp_filesystem->is_readable( $path );
+		// Check the location before touching the filesystem. A NUL byte makes is_readable() throw on newer PHP versions.
+		$upload_dir = wp_get_upload_dir();
+		$is_allowed = false === strpos( $path, "\0" ) && (
+			self::file_is_in_directory( $path, $wp_filesystem->abspath() )
+			|| ( false === $upload_dir['error'] && self::file_is_in_directory( $path, $upload_dir['basedir'] ) )
+		);
 
-		// Check that file is within an allowed location.
-		if ( $is_valid_file ) {
-			$is_valid_file = self::file_is_in_directory( $path, $wp_filesystem->abspath() );
-			if ( ! $is_valid_file ) {
-				$upload_dir    = wp_get_upload_dir();
-				$is_valid_file = false === $upload_dir['error'] && self::file_is_in_directory( $path, $upload_dir['basedir'] );
+		if ( ! $is_allowed || ! $wp_filesystem->is_readable( $path ) ) {
+			throw new \Exception( esc_html__( 'File path is not a valid upload path.', 'woocommerce' ) );
+		}
+	}
+
+	/**
+	 * Resolve a user-supplied file path to an absolute path on the server.
+	 *
+	 * Relative paths are tried against the WordPress root (ABSPATH), the
+	 * directory containing wp-content (the site root on hosts where wp-content
+	 * lives outside of ABSPATH, e.g. installs with a symlinked core), and the
+	 * uploads directory, in that order; the first candidate that passes
+	 * validate_upload_file_path() wins. Absolute local paths are used as-is
+	 * when they qualify. Stream URLs are never used as-is: stream-backed
+	 * uploads (e.g. s3://) are already reachable through the uploads-basedir
+	 * candidate.
+	 *
+	 * The resolution bases are intentionally broader than the validation
+	 * allowlist (e.g. the site root is tried so that `wp-content/uploads/x.csv`
+	 * resolves on symlinked-core hosts), so a readable candidate outside the
+	 * allowlist is skipped rather than returned; callers should still pass the
+	 * result through validate_upload_file_path() before use.
+	 *
+	 * @internal
+	 *
+	 * @param string $file_path The path to resolve, as entered by the user.
+	 * @return string The resolved path. Falls back to the path relative to
+	 *                ABSPATH when no candidate qualifies, so validation of
+	 *                the returned value fails with the usual error.
+	 */
+	public static function resolve_upload_file_path( string $file_path ): string {
+		$abspath        = (string) Constants::get_constant( 'ABSPATH' );
+		$wp_content_dir = (string) Constants::get_constant( 'WP_CONTENT_DIR' );
+		$candidates     = array();
+
+		// A regex instead of path_is_absolute(), which calls realpath() on user input.
+		if ( ! wp_is_stream( $file_path ) && preg_match( '#^(?:[A-Za-z]:)?[\\\\/]#', $file_path ) ) {
+			$candidates[] = $file_path;
+		}
+
+		$bases = array(
+			$abspath,
+			trailingslashit( dirname( $wp_content_dir ) ),
+		);
+
+		$upload_dir = wp_get_upload_dir();
+		if ( false === $upload_dir['error'] ) {
+			$bases[] = trailingslashit( $upload_dir['basedir'] );
+		}
+
+		foreach ( $bases as $base ) {
+			$candidates[] = $base . $file_path;
+		}
+
+		foreach ( $candidates as $candidate ) {
+			try {
+				self::validate_upload_file_path( $candidate );
+				return $candidate;
+			} catch ( \Exception $e ) {
+				continue;
 			}
 		}
 
-		if ( ! $is_valid_file ) {
-			throw new \Exception( esc_html__( 'File path is not a valid upload path.', 'woocommerce' ) );
-		}
+		return $abspath . $file_path;
 	}
 
 	/**
@@ -321,6 +377,9 @@ class FilesystemUtil {
 	 * @return bool True if the file is inside the directory.
 	 */
 	private static function file_is_in_directory( string $file_path, string $directory ): bool {
+		$original_path = $file_path;
+		$has_traversal = 1 === preg_match( '#(^|[/\\\\])\.\.([/\\\\]|$)#', $file_path );
+
 		// Extract protocol if it exists.
 		$protocol = '';
 		if ( preg_match( '#^([a-z0-9]+://)#i', $file_path, $matches ) ) {
@@ -332,6 +391,23 @@ class FilesystemUtil {
 		$file_path = preg_replace( '/^file:\\/\\//', $protocol, $file_path );
 		$file_path = preg_replace( '/^file:\\/\\//', '', $file_path );
 
-		return 0 === stripos( wp_normalize_path( $file_path ), trailingslashit( wp_normalize_path( $directory ) ) );
+		// The directory itself can be configured with '..', so resolve it the same way as the file path.
+		$text_directory = $has_traversal ? str_replace( 'file://', '', (string) new URL( $directory ) ) : $directory;
+
+		if ( 0 !== stripos( wp_normalize_path( $file_path ), trailingslashit( wp_normalize_path( $text_directory ) ) ) ) {
+			return false;
+		}
+
+		if ( ! $has_traversal ) {
+			return true;
+		}
+
+		// The filesystem resolves '..' after following symlinks, so the textual check above could approve a file
+		// outside the directory. Compare real locations too, but only now: realpath() must not run on arbitrary paths.
+		$real_file      = realpath( $original_path );
+		$real_directory = realpath( $directory );
+
+		return false !== $real_file && false !== $real_directory &&
+			0 === strpos( wp_normalize_path( $real_file ), trailingslashit( wp_normalize_path( $real_directory ) ) );
 	}
 }

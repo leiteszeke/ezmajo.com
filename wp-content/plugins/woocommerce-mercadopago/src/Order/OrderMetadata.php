@@ -2,10 +2,12 @@
 
 namespace MercadoPago\Woocommerce\Order;
 
+use MercadoPago\Woocommerce\Gateways\PixGateway;
 use MercadoPago\Woocommerce\Helpers\Date;
 use MercadoPago\Woocommerce\Hooks\OrderMeta;
 use MercadoPago\Woocommerce\Libraries\Logs\Logs;
 use MercadoPago\Woocommerce\Helpers\PaymentMetadata;
+use MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixCreationStore;
 use WC_Order;
 
 if (!defined('ABSPATH')) {
@@ -32,6 +34,8 @@ class OrderMetadata
 
     private const PAYMENTS_IDS = '_Mercado_Pago_Payment_IDs';
 
+    public const PREFERENCE_IDS = '_Mercado_Pago_Preference_IDs';
+
     private const MERCADOPAGO_PAYMENT = 'Mercado Pago - Payment';
 
     private const PAYMENT_DETAILS = 'PAYMENT_ID: DATE';
@@ -49,14 +53,91 @@ class OrderMetadata
     private const BLOCKS_PAYMENT = 'blocks_payment';
 
     private const SYNC_CRON_ERROR = 'mp_sync_order_error_count';
+    private const SYNC_RETRY_COOLDOWN_SECONDS = 86400;
+    private const SYNC_RETRY_AFTER = '_mp_sync_retry_after';
 
     private const CHECKOUT_TYPE = 'checkout_type';
-
     private const CHECKOUT = 'checkout';
+
+    private const PAYMENT_CONTRACT = '_mp_payment_contract';
+
+    private const PP_ORDER_ID = '_mp_pp_order_id';
+
+    private const PP_PAYMENT_ID = '_mp_pp_payment_id';
+
+    private const MP_ORDER_ID = '_mp_order_id';
+
+    public const SMART_PIX_ORDER_ID_CUSTOM_FIELD = 'Mercado Pago - Order ID';
+
+    private const TRANSACTION_INTENT_ID = '_mp_transaction_intent_id';
+
+    private const SMART_PIX_ATTEMPT_REFERENCE = '_mp_smart_pix_attempt_reference';
+
+    private const SMART_PIX_SUPERSEDED_KEY = '_mp_smart_pix_superseded_key';
+
+    private const SMART_PIX_SUPERSEDED_REFERENCE = '_mp_smart_pix_superseded_reference';
+
+    private const SMART_PIX_SUPERSEDED_SETTLED = '_mp_smart_pix_superseded_settled';
+
+    private const IDEMPOTENCY_KEY = '_mp_idempotency_key';
+
+    private const PP_ORDER_STATUS = '_mp_pp_order_status';
+
+    private const PP_ORDER_STATUS_DETAIL = '_mp_pp_order_status_detail';
+
+    private const PP_PAYMENT_STATUS = '_mp_pp_payment_status';
+
+    private const PP_PAYMENT_STATUS_DETAIL = '_mp_pp_payment_status_detail';
+
+    private const PP_ORDER_TOTAL_FAILED = '_mp_pp_order_total_failed';
+
+    private const PP_ORDER_EVENT_FINGERPRINT = '_mp_pp_order_event_fingerprint';
+
+    private const PP_ORDER_RECONCILE_STATE = '_mp_pp_order_reconcile_state';
+
+    private const PP_ORDER_PENDING_SINCE = '_mp_pp_order_pending_since';
+
+    private const PP_ORDER_TERMINAL_REPORTED = '_mp_pp_order_terminal_reported';
+
+    private const PP_ORDER_THANKYOU_RESULT_REPORTED = '_mp_pp_order_thankyou_result_reported';
+
+    public const PAYMENT_CONTRACT_ORDERS_SMART_PIX_V1 = 'orders_smart_pix_v1';
+
+    private const SMART_PIX_ATTEMPT_KEYS = [
+        self::PAYMENT_CONTRACT,
+        self::IDEMPOTENCY_KEY,
+        self::SMART_PIX_ATTEMPT_REFERENCE,
+        self::PP_ORDER_ID,
+        self::PP_PAYMENT_ID,
+        self::MP_ORDER_ID,
+        self::SMART_PIX_ORDER_ID_CUSTOM_FIELD,
+        self::TRANSACTION_INTENT_ID,
+        self::PP_ORDER_STATUS,
+        self::PP_ORDER_STATUS_DETAIL,
+        self::PP_PAYMENT_STATUS,
+        self::PP_PAYMENT_STATUS_DETAIL,
+        self::PP_ORDER_TOTAL_FAILED,
+        self::PP_ORDER_EVENT_FINGERPRINT,
+        self::PP_ORDER_RECONCILE_STATE,
+        self::PP_ORDER_PENDING_SINCE,
+        self::PP_ORDER_TERMINAL_REPORTED,
+        self::PP_ORDER_THANKYOU_RESULT_REPORTED,
+    ];
+
+    public const PP_ORDER_RECONCILE_STATE_SCHEDULED = 'scheduled';
+
+    public const PP_ORDER_RECONCILE_STATE_WAITING = 'waiting';
+
+    public const PP_ORDER_RECONCILE_STATE_TERMINAL = 'terminal';
+
+    public const PP_ORDER_RECONCILE_STATE_MANUAL_REVIEW = 'manual_review';
 
     public const CURRENCY_RATIO = '_currency_ratio';
 
     public const APPLIED_REFUND_IDS = '_mp_applied_refund_ids';
+
+    /** One row per approved payment ({id, type}); rows are only added, never rewritten. */
+    public const APPROVED_PAYMENT = '_mp_approved_payment';
 
     private OrderMeta $orderMeta;
 
@@ -105,6 +186,472 @@ class OrderMetadata
         $checkoutType = $this->orderMeta->get($order, self::CHECKOUT_TYPE);
 
         return !empty($checkoutType) ? (string) $checkoutType : null;
+    }
+
+    /**
+     * Concurrent Smart Pix attempts can leave more than one row behind for
+     * this key (see {@see \MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixAttemptRepository}),
+     * so this must resolve to the earliest-persisted row rather than
+     * whichever one the data store's read query happens to return first.
+     *
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPaymentContract(WC_Order $order)
+    {
+        return $this->orderMeta->getEarliest($order, self::PAYMENT_CONTRACT);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $paymentContract
+     *
+     * @return void
+     */
+    public function setPaymentContract(WC_Order $order, string $paymentContract): void
+    {
+        $this->orderMeta->update($order, self::PAYMENT_CONTRACT, $paymentContract);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderId(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_ID);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $ppOrderId
+     *
+     * @return void
+     */
+    public function setPpOrderId(WC_Order $order, string $ppOrderId): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_ID, $ppOrderId);
+    }
+
+    /** @return mixed */
+    public function getPpPaymentId(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_PAYMENT_ID);
+    }
+
+    /** @return mixed The provider Order id from payments[0].references.order_id. */
+    public function getMpOrderId(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::MP_ORDER_ID);
+    }
+
+    /** Stages a display-only copy for the current WooCommerce save, without starting another save. */
+    public function prepareSmartPixOrderIdCustomField(WC_Order $order): void
+    {
+        if (
+            $order->get_payment_method('edit') !== PixGateway::ID
+            || $this->getPaymentContract($order) !== self::PAYMENT_CONTRACT_ORDERS_SMART_PIX_V1
+        ) {
+            return;
+        }
+
+        $reference = $this->getMpOrderId($order);
+        if (!is_string($reference) || trim($reference) === '') {
+            return;
+        }
+
+        if ($order->get_meta(self::SMART_PIX_ORDER_ID_CUSTOM_FIELD, true, 'edit') !== $reference) {
+            $order->update_meta_data(self::SMART_PIX_ORDER_ID_CUSTOM_FIELD, $reference);
+        }
+    }
+
+    /** @return mixed */
+    public function getTransactionIntentId(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::TRANSACTION_INTENT_ID);
+    }
+
+    /**
+     * Links the pending Orders creation and records when this attempt started waiting, so the
+     * pending-status duration never counts an older order's life (Order Pay) as payment time.
+     * @param array<string, mixed> $references
+     */
+    public function linkSmartPixOrder(WC_Order $order, string $ppOrderId, int $pendingSince, array $references = []): void
+    {
+        $this->orderMeta->updateMany(
+            $order,
+            [
+                self::PP_ORDER_ID            => $ppOrderId,
+                self::PP_ORDER_PENDING_SINCE => (string) $pendingSince,
+            ] + ($references === [] ? [] : $this->smartPixReferenceFields($ppOrderId, $references))
+        );
+    }
+
+    /**
+     * Records references from an authenticated, correlated provider read for an already-linked
+     * attempt. Does not change payment state, reset the waiting clock or overwrite another id.
+     * @param array<string, mixed> $references
+     */
+    public function persistSmartPixReferences(WC_Order $order, array $references): void
+    {
+        $linked = $this->getPpOrderId($order);
+        if ($this->getPaymentContract($order) !== self::PAYMENT_CONTRACT_ORDERS_SMART_PIX_V1 || !is_string($linked) || $linked === '') {
+            throw new \InvalidArgumentException('Invalid Smart Pix reference context.');
+        }
+        $fields = $this->smartPixReferenceFields($linked, $references);
+        foreach ($fields as $key => $value) {
+            $stored = $this->orderMeta->get($order, $key);
+            if ($stored !== '' && $stored !== null && $stored !== $value) {
+                throw new \InvalidArgumentException('Conflicting Smart Pix reference.');
+            }
+        }
+        $this->orderMeta->updateMany($order, $fields);
+    }
+
+    /**
+     * @param array<string, mixed> $references
+     * @return array<string, string>
+     */
+    private function smartPixReferenceFields(string $ppOrderId, array $references): array
+    {
+        $keys = [
+            'order_reference' => self::PP_ORDER_ID,
+            'payment_reference' => self::PP_PAYMENT_ID,
+            'provider_order_reference' => self::MP_ORDER_ID,
+            'transaction_intent_reference' => self::TRANSACTION_INTENT_ID,
+        ];
+        if (($references['order_reference'] ?? null) !== $ppOrderId || !isset($references['payment_reference'])) {
+            throw new \InvalidArgumentException('Invalid Smart Pix references.');
+        }
+        $fields = [];
+        foreach ($references as $key => $value) {
+            if (!isset($keys[$key]) || !is_string($value) || preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/D', $value) !== 1) {
+                throw new \InvalidArgumentException('Invalid Smart Pix references.');
+            }
+            $fields[$keys[$key]] = $value;
+        }
+        return $fields;
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed Unix timestamp string written by {@see linkSmartPixOrder()}, or '' when absent.
+     */
+    public function getPpOrderPendingSince(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_PENDING_SINCE);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed The public terminal state already reported for this attempt, or '' when none was.
+     */
+    public function getPpOrderTerminalReported(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_TERMINAL_REPORTED);
+    }
+
+    public function setPpOrderTerminalReported(WC_Order $order, string $publicState): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_TERMINAL_REPORTED, $publicState);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed The public result whose thank-you duration was already reported for this attempt, or '' when none was.
+     */
+    public function getPpOrderThankyouResultReported(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_THANKYOU_RESULT_REPORTED);
+    }
+
+    public function setPpOrderThankyouResultReported(WC_Order $order, string $publicState): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_THANKYOU_RESULT_REPORTED, $publicState);
+    }
+
+    /**
+     * Concurrent Smart Pix attempts can leave more than one row behind for
+     * this key (see {@see \MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixAttemptRepository}),
+     * so this must resolve to the earliest-persisted row rather than
+     * whichever one the data store's read query happens to return first.
+     *
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getIdempotencyKey(WC_Order $order)
+    {
+        return $this->orderMeta->getEarliest($order, self::IDEMPOTENCY_KEY);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $idempotencyKey
+     *
+     * @return void
+     */
+    public function setIdempotencyKey(WC_Order $order, string $idempotencyKey): void
+    {
+        $this->orderMeta->update($order, self::IDEMPOTENCY_KEY, $idempotencyKey);
+    }
+
+    /** Trusted persisted creation correlation, with compatibility for earlier native attempts. */
+    public function getSmartPixAttemptReference(WC_Order $order): string
+    {
+        $reference = $this->orderMeta->get($order, self::SMART_PIX_ATTEMPT_REFERENCE);
+        return $reference === '' ? $this->smartPixExternalReference($order) : (is_string($reference) ? $reference : '');
+    }
+
+    public function persistSmartPixAttempt(WC_Order $order, string $idempotencyKey): void
+    {
+        $this->orderMeta->updateMany(
+            $order,
+            [
+                self::PAYMENT_CONTRACT => self::PAYMENT_CONTRACT_ORDERS_SMART_PIX_V1,
+                self::IDEMPOTENCY_KEY   => $idempotencyKey,
+                self::SMART_PIX_ATTEMPT_REFERENCE => $this->smartPixExternalReference($order),
+            ]
+        );
+    }
+
+    /**
+     * The Orders external_reference sent on creation: the store identificator prefix plus the
+     * native order ID, so refunds and cancellations correlate with the created Order.
+     */
+    private function smartPixExternalReference(WC_Order $order): string
+    {
+        return get_option('_mp_store_identificator', 'WC-') . $order->get_id();
+    }
+
+    /**
+     * A conventional Pix payment on the same order supersedes any earlier Smart Pix attempt, so its
+     * contract and Orders linkage must no longer decide the thank-you page or the status endpoint.
+     */
+    public function endSmartPixAttempt(WC_Order $order): void
+    {
+        $unresolved = $this->unresolvedSmartPixAttempt($order);
+        if ($unresolved !== null) {
+            // The admitted create got no answer: its Order may still settle and must stay traceable.
+            $this->orderMeta->updateMany($order, [
+                self::SMART_PIX_SUPERSEDED_KEY => $unresolved['attempt_key'],
+                self::SMART_PIX_SUPERSEDED_REFERENCE => $unresolved['attempt_reference'],
+            ]);
+        }
+
+        $storedKeys = array_values(array_filter(
+            self::SMART_PIX_ATTEMPT_KEYS,
+            static fn(string $metaKey): bool => $order->meta_exists($metaKey)
+        ));
+
+        if ($storedKeys !== []) {
+            $this->orderMeta->deleteMany($order, $storedKeys);
+        }
+    }
+
+    /**
+     * A Smart Pix create that was admitted but never linked nor answered with a known failure, on
+     * an order now paid by another method: preserved by endSmartPixAttempt(), or still the active
+     * attempt when the buyer switched to another gateway. A late Order for it is reviewed, never
+     * applied.
+     *
+     * @return array{attempt_key: string, attempt_reference: string}|null
+     */
+    public function getSupersededSmartPixAttempt(WC_Order $order): ?array
+    {
+        $key = $this->orderMeta->get($order, self::SMART_PIX_SUPERSEDED_KEY);
+        $reference = $this->orderMeta->get($order, self::SMART_PIX_SUPERSEDED_REFERENCE);
+        if (is_string($key) && $key !== '' && is_string($reference) && $reference !== '') {
+            return ['attempt_key' => $key, 'attempt_reference' => $reference];
+        }
+
+        return $order->get_payment_method('edit') !== PixGateway::ID
+            ? $this->unresolvedSmartPixAttempt($order)
+            : null;
+    }
+
+    /** True when the late Order of a superseded attempt was already recorded for the merchant. */
+    public function isSupersededSmartPixSettled(WC_Order $order, string $orderReference): bool
+    {
+        return $this->orderMeta->get($order, self::SMART_PIX_SUPERSEDED_SETTLED) === $orderReference;
+    }
+
+    /**
+     * Records the reviewed late Order and its manual review in one save. The caller adds the
+     * merchant note first, so an interruption before this save replays the note instead of losing it.
+     */
+    public function settleSupersededSmartPixReview(WC_Order $order, string $orderReference): void
+    {
+        $this->orderMeta->updateMany($order, [
+            self::SMART_PIX_SUPERSEDED_SETTLED => $orderReference,
+            self::PP_ORDER_RECONCILE_STATE => self::PP_ORDER_RECONCILE_STATE_MANUAL_REVIEW,
+        ]);
+    }
+
+    /** @return array{attempt_key: string, attempt_reference: string}|null */
+    private function unresolvedSmartPixAttempt(WC_Order $order): ?array
+    {
+        $key = $this->getIdempotencyKey($order);
+        $linked = $this->getPpOrderId($order);
+        if (
+            $this->getPaymentContract($order) !== self::PAYMENT_CONTRACT_ORDERS_SMART_PIX_V1
+            || !is_string($key) || $key === ''
+            || (is_string($linked) && $linked !== '')
+            || !SmartPixCreationStore::hasStarted($order)
+            || SmartPixCreationStore::failureCategory($order) !== null
+        ) {
+            return null;
+        }
+        $reference = $this->getSmartPixAttemptReference($order);
+
+        return $reference === '' ? null : ['attempt_key' => $key, 'attempt_reference' => $reference];
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderStatus(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_STATUS);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $ppOrderStatus
+     *
+     * @return void
+     */
+    public function setPpOrderStatus(WC_Order $order, string $ppOrderStatus): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_STATUS, $ppOrderStatus);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderStatusDetail(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_STATUS_DETAIL);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $ppOrderStatusDetail
+     *
+     * @return void
+     */
+    public function setPpOrderStatusDetail(WC_Order $order, string $ppOrderStatusDetail): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_STATUS_DETAIL, $ppOrderStatusDetail);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpPaymentStatus(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_PAYMENT_STATUS);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpPaymentStatusDetail(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_PAYMENT_STATUS_DETAIL);
+    }
+
+    /**
+     * An empty value means the provider did not report a failed total.
+     *
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderTotalFailed(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_TOTAL_FAILED);
+    }
+
+    /**
+     * Records one authoritative Orders observation in hidden meta with a single CRUD save.
+     * These values never drive native payment effects.
+     *
+     * @param WC_Order $order
+     * @param array{order_status: string, order_status_detail: string, payment_status: string,
+     *     payment_status_detail: string, total_failed: string|null, payment_id?: string,
+     *     payment_reference?: string|null} $observed
+     *
+     * @return void
+     */
+    public function persistSmartPixObservation(WC_Order $order, array $observed): void
+    {
+        $this->orderMeta->updateMany(
+            $order,
+            [
+                self::PP_ORDER_STATUS          => $observed['order_status'],
+                self::PP_ORDER_STATUS_DETAIL   => $observed['order_status_detail'],
+                self::PP_PAYMENT_STATUS        => $observed['payment_status'],
+                self::PP_PAYMENT_STATUS_DETAIL => $observed['payment_status_detail'],
+                // Clear a stale failed total when the latest observation omits it.
+                self::PP_ORDER_TOTAL_FAILED    => $observed['total_failed'] ?? '',
+            ]
+        );
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderEventFingerprint(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_EVENT_FINGERPRINT);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $ppOrderEventFingerprint
+     *
+     * @return void
+     */
+    public function setPpOrderEventFingerprint(WC_Order $order, string $ppOrderEventFingerprint): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_EVENT_FINGERPRINT, $ppOrderEventFingerprint);
+    }
+
+    /**
+     * @param WC_Order $order
+     *
+     * @return mixed
+     */
+    public function getPpOrderReconcileState(WC_Order $order)
+    {
+        return $this->orderMeta->get($order, self::PP_ORDER_RECONCILE_STATE);
+    }
+
+    /**
+     * @param WC_Order $order
+     * @param string $ppOrderReconcileState
+     *
+     * @return void
+     */
+    public function setPpOrderReconcileState(WC_Order $order, string $ppOrderReconcileState): void
+    {
+        $this->orderMeta->update($order, self::PP_ORDER_RECONCILE_STATE, $ppOrderReconcileState);
     }
 
     /**
@@ -288,6 +835,224 @@ class OrderMetadata
     }
 
     /**
+     * Get all valid Mercado Pago payment IDs associated with the order.
+     *
+     * @param WC_Order $order
+     *
+     * @return string[]
+     */
+    public function getPaymentIds(WC_Order $order): array
+    {
+        $currentPaymentIds = $this->normalizePaymentIds(
+            $this->orderMeta->get($order, self::PAYMENTS_IDS, false)
+        );
+        $historicalPaymentIds = $this->getHistoricalPaymentIds($order);
+
+        return array_values(array_unique(array_merge($currentPaymentIds, $historicalPaymentIds)));
+    }
+
+    public function recordCreatedAttempt(WC_Order $order, string $kind, array $response, callable $getTerms): void
+    {
+        if (empty($response['id'])) {
+            return;
+        }
+        try {
+            $terms = $getTerms();
+        } catch (\Throwable $exception) {
+            // The provider already accepted the charge. Returning its ID prevents a second debit.
+            $this->logs->file->error('Payment attempt terms unavailable after creation', __CLASS__);
+            return;
+        }
+        PaymentAttempt::record($order, $kind, (string) $response['id'], $terms);
+    }
+
+    public function hasCreatedPayment(WC_Order $order, string $id, string $created): bool
+    {
+        if (!ctype_digit($id) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/D', $created)) {
+            return false;
+        }
+        $history = $this->orderMeta->get($order, self::PAYMENT_DETAILS);
+        if (!is_string($history)) {
+            return false;
+        }
+
+        $expected = $id . ': ' . $created;
+        $entries = explode(",\n", $history);
+        if (in_array($expected, $entries, true)) {
+            return true;
+        }
+
+        // GET /payments can return .000 although the creation response included milliseconds.
+        // Match the same ID, second and offset, allowing only those three digits to vary.
+        if (!preg_match('/^(.*)\.000(Z|[+-]\d{2}:\d{2})$/D', $expected, $parts)) {
+            return false;
+        }
+        $pattern = '/^' . preg_quote($parts[1], '/') . '\.\d{3}' . preg_quote($parts[2], '/') . '$/D';
+        return (bool) preg_grep($pattern, $entries);
+    }
+
+    /**
+     * Recover payment IDs from the append-only attempt history.
+     *
+     * `_Mercado_Pago_Payment_IDs` may contain only the latest attempt, while
+     * `PAYMENT_ID: DATE` keeps the previous direct payment attempts required by
+     * reconciliation.
+     *
+     * @param WC_Order $order
+     *
+     * @return string[]
+     */
+    private function getHistoricalPaymentIds(WC_Order $order): array
+    {
+        $storedPaymentDetails = $this->orderMeta->get($order, self::PAYMENT_DETAILS);
+        if (!is_string($storedPaymentDetails) || $storedPaymentDetails === '') {
+            return [];
+        }
+
+        $paymentIds = [];
+        foreach (explode(",\n", $storedPaymentDetails) as $paymentDetail) {
+            $parts = explode(': ', trim($paymentDetail), 2);
+            $paymentId = trim($parts[0]);
+
+            if (count($parts) === 2 && ctype_digit($paymentId)) {
+                $paymentIds[$paymentId] = $paymentId;
+            }
+        }
+
+        return array_values($paymentIds);
+    }
+
+    /**
+     * Replace the stored payment ID list with a normalized, deduplicated snapshot.
+     *
+     * @param WC_Order $order
+     * @param array $paymentIds
+     *
+     * @return bool
+     */
+    public function replacePaymentIds(WC_Order $order, array $paymentIds): bool
+    {
+        $paymentIds = $this->normalizePaymentIds($paymentIds);
+        if (empty($paymentIds)) {
+            return false;
+        }
+
+        $this->orderMeta->update($order, self::PAYMENTS_IDS, PaymentMetadata::joinPaymentIds($paymentIds));
+
+        return true;
+    }
+
+    private function normalizePaymentIds($storedPaymentIds): array
+    {
+        if (!is_array($storedPaymentIds)) {
+            $storedPaymentIds = [$storedPaymentIds];
+        }
+
+        $paymentIds = [];
+        foreach ($storedPaymentIds as $storedPaymentId) {
+            if ($storedPaymentId instanceof \WC_Meta_Data) {
+                $storedPaymentId = $storedPaymentId->get_data()['value'] ?? null;
+            }
+
+            if (is_array($storedPaymentId)) {
+                $candidates = $storedPaymentId;
+            } elseif (is_string($storedPaymentId) || is_int($storedPaymentId)) {
+                $candidates = explode(',', (string) $storedPaymentId);
+            } else {
+                continue;
+            }
+
+            foreach ($candidates as $paymentId) {
+                if (!is_string($paymentId) && !is_int($paymentId)) {
+                    continue;
+                }
+
+                $paymentId = trim((string) $paymentId);
+                if (ctype_digit($paymentId)) {
+                    $paymentIds[$paymentId] = $paymentId;
+                }
+            }
+        }
+
+        return array_values($paymentIds);
+    }
+
+    /**
+     * Get the Checkout Pro preference IDs associated with the order.
+     *
+     * @param WC_Order $order
+     *
+     * @return string[]
+     */
+    public function getPreferenceIds(WC_Order $order): array
+    {
+        $preferenceIds = [];
+        $this->collectPreferenceIds(
+            $this->orderMeta->get($order, self::PREFERENCE_IDS, false),
+            $preferenceIds
+        );
+
+        return array_values($preferenceIds);
+    }
+
+    private function collectPreferenceIds($storedPreferenceIds, array &$preferenceIds): void
+    {
+        if ($storedPreferenceIds instanceof \WC_Meta_Data) {
+            $storedPreferenceIds = $storedPreferenceIds->get_data()['value'] ?? null;
+        }
+
+        if (is_array($storedPreferenceIds)) {
+            foreach ($storedPreferenceIds as $storedPreferenceId) {
+                $this->collectPreferenceIds($storedPreferenceId, $preferenceIds);
+            }
+
+            return;
+        }
+
+        if (!is_string($storedPreferenceIds)) {
+            return;
+        }
+
+        foreach (explode(',', $storedPreferenceIds) as $preferenceId) {
+            $preferenceId = trim($preferenceId);
+            if ($this->isValidPreferenceId($preferenceId)) {
+                $preferenceIds[$preferenceId] = $preferenceId;
+            }
+        }
+    }
+
+    /**
+     * Persist a Checkout Pro preference ID without replacing previous attempts.
+     *
+     * @param WC_Order $order
+     * @param mixed $preferenceId
+     *
+     * @return bool True when a new ID was persisted.
+     */
+    public function addPreferenceId(WC_Order $order, $preferenceId): bool
+    {
+        $preferenceId = (string) $preferenceId;
+        if (!$this->isValidPreferenceId($preferenceId)) {
+            return false;
+        }
+
+        $preferenceIds = $this->getPreferenceIds($order);
+        if (in_array($preferenceId, $preferenceIds, true)) {
+            return false;
+        }
+
+        $this->orderMeta->add($order, self::PREFERENCE_IDS, $preferenceId);
+        $order->save();
+
+        return true;
+    }
+
+    private function isValidPreferenceId(string $preferenceId): bool
+    {
+        return preg_match('/\A[A-Za-z0-9_-]{1,128}\z/D', $preferenceId) === 1;
+    }
+
+    /**
      * @param WC_Order $order
      *
      * @return mixed
@@ -326,6 +1091,15 @@ class OrderMetadata
     public function getPixOnMeta(WC_Order $order)
     {
         return $this->orderMeta->get($order, self::PIX_ON);
+    }
+
+    /**
+     * A conventional Pix QR was issued for this order through Payments. Its expiration is stored
+     * only as the relative gateway setting, so this conservatively stays true after the QR expires.
+     */
+    public function hasConventionalPixPayment(WC_Order $order): bool
+    {
+        return (string) $this->getPixOnMeta($order) === '1' && $this->getPaymentIds($order) !== [];
     }
 
     /**
@@ -406,7 +1180,7 @@ class OrderMetadata
         $transactionAmount = isset($data['transaction_amount']) ? (float) $data['transaction_amount'] : 0.0;
 
         $this->setInstallmentsData($order, $installments);
-        $this->setTransactionDetailsData($order, $installmentAmount);
+        $this->setTransactionDetailsData($order, (string) $installmentAmount);
         $this->setTransactionAmountData($order, $transactionAmount);
         $this->setTotalPaidAmountData($order, $totalPaidAmount);
         $this->updatePaymentsOrderMetadata($order, $data);
@@ -468,6 +1242,79 @@ class OrderMetadata
         }
 
         return array_values(array_map('strval', $decoded));
+    }
+
+    /**
+     * Approved payments recorded for the order, in insertion order (the database row id).
+     *
+     * One meta row per payment. When concurrent deliveries stored the same id twice, the first row wins. Rows
+     * that are not a valid {id, type} pair are ignored.
+     *
+     * @param WC_Order $order
+     *
+     * @return array<int, array{id: string, type: string}>
+     */
+    public function getApprovedPayments(WC_Order $order): array
+    {
+        $payments = [];
+        foreach ($this->orderMeta->getAllByInsertion($order, self::APPROVED_PAYMENT) as $value) {
+            if (
+                !is_array($value)
+                || !isset($value['id'], $value['type'])
+                || !is_string($value['id'])
+                || !is_string($value['type'])
+                || isset($payments[$value['id']])
+            ) {
+                continue;
+            }
+            $payments[$value['id']] = ['id' => $value['id'], 'type' => $value['type']];
+        }
+
+        return array_values($payments);
+    }
+
+    /**
+     * Record an approved payment as its own meta row and return every approved payment of the order.
+     *
+     * Rows are only added, never rewritten, so two notifications that arrive together can never replace each
+     * other's payment, with or without a lock. The list is read from the database after the insert: of two
+     * concurrent writers, the later one always sees both rows. Nothing is added when the id is already listed.
+     *
+     * Returns null when nothing could be recorded: the write failed (logged) or the store cannot add the row
+     * without a full order save (HPOS before WooCommerce 8.8). Never throws.
+     *
+     * @param WC_Order $order
+     * @param string $paymentId
+     * @param string $paymentType payment_type_id from Mercado Pago, or 'unknown'
+     *
+     * @return array<int, array{id: string, type: string}>|null
+     */
+    public function recordApprovedPayment(WC_Order $order, string $paymentId, string $paymentType): ?array
+    {
+        try {
+            $order->read_meta_data(true);
+            foreach ($this->getApprovedPayments($order) as $entry) {
+                if ($entry['id'] === $paymentId) {
+                    return $this->getApprovedPayments($order);
+                }
+            }
+
+            // Internal bookkeeping: only the new row, never a full order save (no woocommerce_update_order).
+            if (!$this->orderMeta->addWithoutOrderSave($order, self::APPROVED_PAYMENT, ['id' => $paymentId, 'type' => $paymentType])) {
+                return null;
+            }
+
+            $order->read_meta_data(true);
+
+            return $this->getApprovedPayments($order);
+        } catch (\Throwable $e) {
+            $this->logs->file->error(
+                'Failed to persist approved payment ' . $paymentId . ' for order ' . $order->get_id()
+                . ': ' . $e->getMessage(),
+                __CLASS__
+            );
+            return null;
+        }
     }
 
     /**
@@ -926,7 +1773,7 @@ class OrderMetadata
             $installmentAmount = (float) $data['transaction_details']['installment_amount'];
 
             $this->setInstallmentsData($order, $installments);
-            $this->setTransactionDetailsData($order, $installmentAmount);
+            $this->setTransactionDetailsData($order, (string) $installmentAmount);
         }
 
         $totalPaidAmount   = (float) $data['transaction_details']['total_paid_amount'];
@@ -978,6 +1825,18 @@ class OrderMetadata
         return $this->orderMeta->get($order, self::BLOCKS_PAYMENT);
     }
 
+    public function syncRetryDelayed(WC_Order $order): bool
+    {
+        return (int) $order->get_meta(self::SYNC_RETRY_AFTER) > time();
+    }
+
+    public function clearSyncCronErrors(WC_Order $order): void
+    {
+        $order->delete_meta_data(self::SYNC_CRON_ERROR);
+        $order->delete_meta_data(self::SYNC_RETRY_AFTER);
+        $order->save_meta_data();
+    }
+
     private function getSyncCronErrorCountValue(WC_Order $order): int
     {
         $errorCount = $this->orderMeta->get($order, self::SYNC_CRON_ERROR);
@@ -995,6 +1854,9 @@ class OrderMetadata
         } else {
             $this->orderMeta->update($order, self::SYNC_CRON_ERROR, (int) $errorCount + 1);
         }
+        if ($errorCount >= 2) {
+            $order->update_meta_data(self::SYNC_RETRY_AFTER, time() + self::SYNC_RETRY_COOLDOWN_SECONDS);
+        }
         $order->save();
     }
 
@@ -1007,6 +1869,23 @@ class OrderMetadata
     {
         $paymentIds = array_column($paymentsData, 'id');
         $this->setPaymentsIdData($order, PaymentMetadata::joinPaymentIds($paymentIds));
+
+        $this->updatePaymentCustomFields($order, $paymentsData);
+    }
+
+    public function updateOrderCustomFieldsAfterReconciliation(WC_Order $order, array $paymentsData): bool
+    {
+        if (!$this->replacePaymentIds($order, array_column($paymentsData, 'id'))) {
+            return false;
+        }
+
+        $this->updatePaymentCustomFields($order, $paymentsData);
+
+        return true;
+    }
+
+    private function updatePaymentCustomFields(WC_Order $order, array $paymentsData): void
+    {
 
         foreach ($paymentsData as $payment) {
             $metaPrefix = 'Mercado Pago - ' . $payment['id'];

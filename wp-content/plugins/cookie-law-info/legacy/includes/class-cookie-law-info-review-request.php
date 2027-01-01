@@ -16,8 +16,8 @@ class Cookie_Law_Info_Review_Request {
 	private $plugin_title        = 'GDPR Cookie Consent (CCPA Ready)';
 	private $review_url          = 'https://wordpress.org/support/plugin/cookie-law-info/reviews/#new-post';
 	private $plugin_prefix       = 'wt_cli'; /* must be unique name */
-	private $days_to_show_banner = 60; /* when did the banner to show */
-	private $remind_days         = 60; /* remind interval in days */
+	private $days_to_show_banner = 30; /* when did the banner to show */
+	private $remind_days         = 30; /* remind interval in days */
 
 
 
@@ -112,12 +112,26 @@ class Cookie_Law_Info_Review_Request {
 	}
 
 	/**
+	 * Whether the current user may see and answer the review request.
+	 *
+	 * The answer is stored once for the whole site, so only administrators may give it.
+	 *
+	 * @return boolean
+	 */
+	private function current_user_can_review() {
+		return current_user_can( 'manage_options' );
+	}
+
+	/**
 	 *  Prints the banner
 	 */
 	public function show_banner() {
+		if ( ! $this->current_user_can_review() ) {
+			return;
+		}
 		// Check if we are on plugin screens or WordPress plugins page
 		$screen = get_current_screen();
-		if ( ! ( preg_match( '/cookielawinfo/' , $screen->id ) || $screen->id === 'plugins' ) ) {
+		if ( ! $screen || ! ( preg_match( '/cookielawinfo/' , $screen->id ) || $screen->id === 'plugins' ) ) {
 			return;
 		}
 
@@ -140,6 +154,9 @@ class Cookie_Law_Info_Review_Request {
 	 */
 	public function process_user_action() {
 		check_ajax_referer( $this->plugin_prefix );
+		if ( ! $this->current_user_can_review() ) {
+			wp_die( -1, 403 );
+		}
 		if ( isset( $_POST['wt_review_action_type'] ) ) {
 			$action_type = sanitize_text_field( wp_unslash( $_POST['wt_review_action_type'] ) );
 
@@ -164,6 +181,9 @@ class Cookie_Law_Info_Review_Request {
 	 *  Add banner JS to admin footer
 	 */
 	public function add_banner_scripts() {
+		if ( ! $this->current_user_can_review() ) {
+			return;
+		}
 		$ajax_url = admin_url( 'admin-ajax.php' );
 		$nonce    = wp_create_nonce( $this->plugin_prefix );
 		?>
@@ -253,15 +273,15 @@ class Cookie_Law_Info_Review_Request {
 	function add_footer_review_link($footer_text) {
 		// Check if we are on the plugin page
 		$screen = get_current_screen();
-		if ( preg_match( '/cookielawinfo/' , $screen->id ) ) {
+		if ( $screen && preg_match( '/cookielawinfo/' , $screen->id ) ) {
 			$link_text = esc_html__( 'Give us a 5-star rating!', 'cookie-law-info' );
 			$link1 = sprintf(
-				'<a class="cli-button-review" href="%2$s" title="%1$s" target="_blank">&#9733;&#9733;&#9733;&#9733;&#9733;</a>',
+				'<a class="cli-button-review" href="%2$s" title="%1$s" target="_blank" rel="noopener noreferrer">&#9733;&#9733;&#9733;&#9733;&#9733;</a>',
 				$link_text,
 				$this->review_url
 			);
 			$link2 = sprintf(
-				'<a class="cli-button-review" href="%2$s" title="%1$s" target="_blank">WordPress.org</a>',
+				'<a class="cli-button-review" href="%2$s" title="%1$s" target="_blank" rel="noopener noreferrer">WordPress.org</a>',
 				$link_text,
 				$this->review_url
 			);

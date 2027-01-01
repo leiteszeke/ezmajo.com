@@ -16,7 +16,7 @@
  * Plugin Name:       CookieYes | GDPR Cookie Consent
  * Plugin URI:        https://www.cookieyes.com/
  * Description:       A simple way to show your website complies with the EU Cookie Law / GDPR.
- * Version:           3.5.7
+ * Version:           3.6.1
  * Author:            CookieYes
  * Author URI:        https://www.cookieyes.com/
  * License:           GPLv3
@@ -46,7 +46,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'CLI_VERSION', '3.5.7' );
+define( 'CLI_VERSION', '3.6.1' );
 define( 'CLI_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
 define( 'CLI_PLUGIN_BASEPATH', plugin_dir_path( __FILE__ ) );
 define( 'CLI_SETTINGS_FIELD', 'CookieLawInfo-0.9' );
@@ -144,6 +144,11 @@ function cky_is_legacy() {
 		return true;
 	}
 }
+
+// The manage_cookieyes capability, used by both the legacy and the current screens.
+require_once CLI_PLUGIN_BASEPATH . 'capabilities.php';
+
+require_once CLI_PLUGIN_BASEPATH . 'page-builder.php';
 
 if ( cky_is_legacy() ) {
 	require_once CLI_PLUGIN_BASEPATH . 'legacy/loader.php';

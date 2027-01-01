@@ -107,13 +107,46 @@ class Cookies_API extends API_Controller {
 	}
 
 	/**
-	 * Return cookie ids
+	 * Return the cookies for the list endpoint: one category's when `category`
+	 * is given, otherwise all of them.
 	 *
 	 * @param array $args Request arguments.
 	 * @return array
 	 */
 	public function get_item_objects( $args ) {
-		return Cookie_Controller::get_instance()->get_items_by_category( $args );
+		$controller = Cookie_Controller::get_instance();
+		if ( isset( $args['category'] ) && '' !== $args['category'] ) {
+			return $controller->get_items_by_category( absint( $args['category'] ) );
+		}
+		return $controller->get_item_from_db();
+	}
+
+	/**
+	 * Format a cookie for the response. With `lang`, the translated fields
+	 * (description, duration) hold only that language; a language the site
+	 * has not selected falls back to the default language.
+	 *
+	 * @param Cookie          $object  Cookie instance.
+	 * @param WP_REST_Request $request Request params.
+	 * @return WP_REST_Response
+	 */
+	public function prepare_item_for_response( $object, $request ) {
+		$response = parent::prepare_item_for_response( $object, $request );
+		$lang     = isset( $request['lang'] ) ? sanitize_text_field( $request['lang'] ) : '';
+		if ( '' === $lang ) {
+			return $response;
+		}
+		if ( ! in_array( $lang, cky_selected_languages(), true ) ) {
+			$lang = cky_default_language();
+		}
+		$data = $response->get_data();
+		foreach ( array( 'description', 'duration' ) as $field ) {
+			if ( isset( $data[ $field ] ) && is_array( $data[ $field ] ) ) {
+				$data[ $field ] = array_intersect_key( $data[ $field ], array( $lang => true ) );
+			}
+		}
+		$response->set_data( $data );
+		return $response;
 	}
 
 	/**

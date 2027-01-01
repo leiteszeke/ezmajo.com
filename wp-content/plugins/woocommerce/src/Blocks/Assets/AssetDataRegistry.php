@@ -5,7 +5,9 @@ use Automattic\WooCommerce\Admin\Features\Features;
 use Automattic\WooCommerce\Blocks\Package;
 use Automattic\WooCommerce\Utilities\FeaturesUtil;
 use Automattic\WooCommerce\Blocks\Domain\Services\Hydration;
+use Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils;
 use Automattic\WooCommerce\Internal\Logging\RemoteLogger;
+use Automattic\WooCommerce\Internal\Utilities\CurrencySymbol;
 use Automattic\WooCommerce\Internal\Utilities\PriceSeparators;
 use Exception;
 use InvalidArgumentException;
@@ -120,8 +122,8 @@ class AssetDataRegistry {
 		return [
 			'code'              => $currency,
 			'precision'         => wc_get_price_decimals(),
-			'symbol'            => html_entity_decode( get_woocommerce_currency_symbol( $currency ) ),
-			'symbolPosition'    => get_option( 'woocommerce_currency_pos' ),
+			'symbol'            => CurrencySymbol::get_symbol(),
+			'symbolPosition'    => CurrencySymbol::get_position(),
 			'decimalSeparator'  => PriceSeparators::get_decimal(),
 			'thousandSeparator' => PriceSeparators::get_thousand(),
 			'priceFormat'       => html_entity_decode( get_woocommerce_price_format() ),
@@ -259,6 +261,7 @@ class AssetDataRegistry {
 		$core_data                                 = $this->get_core_data();
 		$core_data['experimentalWcRestApiV4']      = Features::is_enabled( 'rest-api-v4' );
 		$core_data['experimentalCartSaveForLater'] = FeaturesUtil::feature_is_enabled( 'cart_save_for_later' );
+		$core_data['preloadedApiRequestPaths']     = array_keys( $this->preloaded_api_requests );
 		// note this WILL wipe any data already registered to these keys because they are protected.
 		$this->data = array_replace_recursive( $settings, $core_data );
 	}
@@ -304,8 +307,9 @@ class AssetDataRegistry {
 	 * duplicate found, unless $ignore_duplicates is true, an exception will be thrown.
 	 *
 	 * @param string  $key              The key used to reference the data being registered. This should use camelCase.
-	 * @param mixed   $data             If not a function, registered to the registry as is. If a function, then the
-	 *                                  callback is invoked right before output to the screen.
+	 * @param mixed   $data             A closure, invokable object or object method is invoked right before output to
+	 *                                  the screen, and its return value is registered. Any other value, including a
+	 *                                  string that names a function, is registered as is.
 	 * @param boolean $check_key_exists Deprecated. Duplicate data will be ignored if the key exists.
 	 */
 	public function add( $key, $data, $check_key_exists = false ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Deprecated parameter kept for backwards compatibility.
@@ -328,6 +332,10 @@ class AssetDataRegistry {
 	public function hydrate_api_request( $path ) {
 		if ( ! isset( $this->preloaded_api_requests[ $path ] ) ) {
 			$this->preloaded_api_requests[ $path ] = Package::container()->get( Hydration::class )->get_rest_api_response_data( $path );
+		}
+
+		if ( '/wc/store/v1/cart' === $path ) {
+			CartCheckoutUtils::prevent_cache_for_customer_data();
 		}
 	}
 
@@ -427,7 +435,7 @@ class AssetDataRegistry {
 	protected function add_data( $key, $data ) {
 		if ( ! is_string( $key ) ) {
 			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_trigger_error
-			trigger_error( esc_html__( 'Key for the data being registered must be a string', 'woocommerce' ), E_USER_WARNING );
+			trigger_error( esc_html( 'Key for the data being registered must be a string' ), E_USER_WARNING );
 			return;
 		}
 		if ( $this->exists( $key ) ) {
@@ -435,14 +443,30 @@ class AssetDataRegistry {
 		}
 		if ( isset( $this->data[ $key ] ) ) {
 			// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_trigger_error
-			trigger_error( esc_html__( 'Overriding existing data with an already registered key is not allowed', 'woocommerce' ), E_USER_WARNING );
+			trigger_error( esc_html( 'Overriding existing data with an already registered key is not allowed' ), E_USER_WARNING );
 			return;
 		}
-		if ( \is_callable( $data ) ) {
+		if ( $this->is_lazy_callback( $data ) ) {
 			$this->lazy_data[ $key ] = $data;
 			return;
 		}
 		$this->data[ $key ] = $data;
+	}
+
+	/**
+	 * Whether a value passed to add() is a callback to run right before output.
+	 *
+	 * Only closures, invokable objects and object methods qualify; any other value is data.
+	 *
+	 * @param mixed $data The value passed to add().
+	 * @return bool
+	 */
+	private function is_lazy_callback( $data ): bool {
+		if ( is_object( $data ) ) {
+			return is_callable( $data );
+		}
+
+		return is_array( $data ) && isset( $data[0] ) && is_object( $data[0] ) && is_callable( $data );
 	}
 
 	/**

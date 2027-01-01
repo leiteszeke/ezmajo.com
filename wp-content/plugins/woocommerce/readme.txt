@@ -1,10 +1,10 @@
 === WooCommerce ===
 Contributors: automattic, woocommerce, mikejolley, jameskoster, claudiosanches, rodrigosprimo, peterfabian1000, vedjain, jamosova, obliviousharmony, konamiman, sadowski, wpmuguru, royho, barryhughes-1, claudiulodro, tiagonoronha, ryelle, levinmedia, aljullu, nerrad, joshuawold, assassinateur, haszari, mppfeiffer, nielslange, opr18, ralucastn, tjcafferkey, danielwrobert, patriciahillebrandt, albarin, dinhtungdu, imanish003, karolmanijak, sunyatasattva, alexandrelara, gigitux, danieldudzic, samueljseay, alexflorisca, opr18, tarunvijwani, pauloarromba, saadtarhi, bor0, kloon, coreymckrill, jorgeatorres, leifsinger, neosinner
 Tags: online store, ecommerce, shop, shopping cart, sell online
-Requires at least: 7.0
-Tested up to: 7.1
+Requires at least: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 11.2.3
+Stable tag: 11.4.1
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -42,7 +42,7 @@ Expand your audience across marketing and social channels with [Google Ads](http
 
 Enhance store functionality with hundreds of free and paid extensions from the [WooCommerce Marketplace](https://woocommerce.com/products/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing). Our developers [vet each new extension](https://woocommerce.com/document/marketplace-overview/#section-6?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing) and regularly review existing extensions to maintain Marketplace quality standards. We are actively [looking for products that help store builders create successful stores](https://woocommerce.com/document/marketplace-overview/#section-2?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing).
 
-Manage your store from anywhere with the free WooCommerce [mobile app](https://woocommerce.com/mobile/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing) (Android and iOS). Spoiler alert: Keep an ear out for the slightly addictive "cha-ching" notification sound each time you make a new sale!
+Manage your store from anywhere with the free WooCommerce [mobile app](https://woocommerce.com/mobile/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing) (Android and iOS), and sell in person with [WooCommerce POS](https://woocommerce.com/woocommerce-pos/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing), built into the app. Spoiler alert: Keep an ear out for the slightly addictive "cha-ching" notification sound each time you make a new sale!
 
 = Own and control your store data – forever =
 
@@ -106,6 +106,10 @@ First, troubleshoot common login issues using this helpful [step-by-step guide](
 
 Yes! WooCommerce will work with any theme but may require some additional styling. If you’re looking for a theme featuring deep WooCommerce integration, we recommend [Storefront](https://woocommerce.com/storefront/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing).
 
+= Can I sell in person with WooCommerce? =
+
+Yes. WooCommerce POS is built into the free WooCommerce mobile app. It turns a tablet or phone into a point of sale, takes card payments, and keeps online and in-person orders and inventory in one store. Check the [requirements](https://woocommerce.com/document/woo-mobile-app-point-of-sale-mode/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing#requirements) for availability in your country, then learn more about [WooCommerce POS](https://woocommerce.com/woocommerce-pos/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing).
+
 = How do I update WooCommerce? =
 
 We have a detailed guide on [How To Update WooCommerce](https://woocommerce.com/document/how-to-update-woocommerce/?utm_medium=referral&utm_source=wordpress.org&utm_campaign=wp_org_repo_listing).
@@ -144,7 +148,7 @@ Check out [Frequently Asked Questions](https://woocommerce.com/document/frequent
 
 * PHP 7.4 or greater is required (PHP 8.0 or greater is recommended)
 * MySQL 5.5.5 or greater, OR MariaDB version 10.1 or greater, is required
-* WordPress 7.0 or greater
+* WordPress 7.1 or greater
 * (Recommended) WordPress [memory limit](https://woocommerce.com/document/increasing-the-wordpress-memory-limit/) of 256 MB or greater.
 * (Recommended) [HTTPS](https://woocommerce.com/document/ssl-and-https/) support.
 
@@ -170,25 +174,39 @@ WooCommerce comes with some sample data you can use to see how products look; im
 
 == Changelog ==
 
-= 11.2.3 2026-12-10 =
-
-* Fix - Harden the handling of error messages passed to store notices through the query string.
-
-= 11.2.2 2026-11-04 =
+= 11.4.2 2026-12-29 =
 
 **WooCommerce**
 
-* Fix - Ensure PayPal Standard shipping updates correctly update shipping and tax amounts [#70653](https://github.com/woocommerce/woocommerce/pull/70653)
-* Fix - Improve handling of unexpected payment settings profile data. [#70642](https://github.com/woocommerce/woocommerce/pull/70642)
-* Fix - Improve validation of the column mapping used by the product CSV importer. [#70646](https://github.com/woocommerce/woocommerce/pull/70646)
-* Fix - Keep custom default attribute values intact when a global attribute term slug is renamed. [#70641](https://github.com/woocommerce/woocommerce/pull/70641)
-* Fix - Require a logged-in admin browser session for the Jetpack connection endpoints used during onboarding. [#70656](https://github.com/woocommerce/woocommerce/pull/70656)
-* Fix - Restrict REST API key authentication to REST API requests. [#70649](https://github.com/woocommerce/woocommerce/pull/70649)
-* Fix - Start each Store API checkout request with its own order and payment data. [#70637](https://github.com/woocommerce/woocommerce/pull/70637)
-* Fix - Stop checkout from continuing to payment when the order could not be saved, and reject phone numbers over 100 characters. [#70639](https://github.com/woocommerce/woocommerce/pull/70639)
-* Fix - Use a chosen shipping method only when its rate was calculated for the cart. [#70648](https://github.com/woocommerce/woocommerce/pull/70648)
-* Fix - Validate the quantity when updating a cart item via the Store API. [#70657](https://github.com/woocommerce/woocommerce/pull/70657)
-* Fix - When a shopper adds a product to the cart, ignore attributes that the product does not use. [#70651](https://github.com/woocommerce/woocommerce/pull/70651)
+* Security - Extend permission checks for certain operations on the customers endpoint [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Ignore invalid props when generating variations [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve billing email checks for orders. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve checkout safeguards for overlapping payment attempts. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve file path checks for product imports. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve formula escaping in Analytics CSV exports. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve how Analytics builds REST API requests from page URLs. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve how customer names and addresses are handled. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve how the Checkout block passes local pickup settings to the page. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve order total display safety on customer payment pages. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve permission checks for REST API key assignment. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve reliability of REST API key nonce handling. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve Store API rate limiting. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve the order check before payment starts at checkout and on the order payment page. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve the WooCommerce.com connection flow. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Improve validation of server file paths in the product CSV importer. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Keep coupon usage counts correct when a coupon is removed from an unpaid order at checkout. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Keep the Store API available to shoppers when a cart token contains invalid data. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Log only email identifiers when a block email fails to render. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Mark pages with the All Products, Cart or Checkout block as non-cacheable for shoppers with a session or items in the cart. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Mark store pages as non-cacheable for shoppers with a session. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Send only expected details in experiment assignment requests. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Show the store name, store address and site title as plain text in block emails, and save the email sender name as plain text. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Tighten capabilities for mobile app push notification tokens. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Security - Update read capabilities for saved email posts. [#72762](https://github.com/woocommerce/woocommerce/pull/72762)
+* Fix - Fix fatals when generating Open Graph data if some filters returned missing descriptions, excerpts, etc. [#72542](https://github.com/woocommerce/woocommerce/pull/72542)
+* Fix - Prevent template parts from reading files outside the WooCommerce templates directory. [#72536](https://github.com/woocommerce/woocommerce/pull/72536)
+* Fix - Restore bulk product editing on stores with large category or brand lists. [#72624](https://github.com/woocommerce/woocommerce/pull/72624)
+* Fix - Show the outdated MCP Adapter notice for adapter 0.5.0 or later only once an MCP client uses it, and name the plugin that bundles the adapter. [#72453](https://github.com/woocommerce/woocommerce/pull/72453)
 
 
 [See changelog for all versions](https://raw.githubusercontent.com/woocommerce/woocommerce/trunk/changelog.txt).

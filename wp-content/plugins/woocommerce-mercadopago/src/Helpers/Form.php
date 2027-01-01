@@ -8,6 +8,15 @@ if (!defined('ABSPATH')) {
 
 class Form
 {
+    public static function requestMethod(): string
+    {
+        if (!isset($_SERVER['REQUEST_METHOD']) || !is_string($_SERVER['REQUEST_METHOD'])) {
+            return '';
+        }
+
+        return strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])));
+    }
+
     /**
      * Sanitizes $_GET object or otherwise sanitizes an $_GET[$key] object/data
      *
@@ -37,7 +46,23 @@ class Form
     }
 
     /**
-     * @param object|array|string $data
+     * Sanitize form fields without adding WordPress post-object defaults.
+     * Non-string values retain their shape for the caller's schema validation.
+     */
+    public static function sanitizedPostFields(): array
+    {
+        $fields = $_POST;
+        foreach ($fields as $key => $value) {
+            if (is_string($value)) {
+                $fields[$key] = sanitize_text_field(wp_unslash($value));
+            }
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @param mixed $data
      *
      * @return object|array|string
      */

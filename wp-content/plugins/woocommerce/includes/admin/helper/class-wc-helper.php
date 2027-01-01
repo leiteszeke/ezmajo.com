@@ -45,6 +45,16 @@ class WC_Helper {
 	private const CACHE_KEY_CONNECTION_DATA = '_woocommerce_helper_connection_data';
 
 	/**
+	 * Transient prefix, followed by the user ID, for the value the OAuth return step checks.
+	 */
+	private const CONNECT_STATE_TRANSIENT_PREFIX = '_woocommerce_helper_connect_state_';
+
+	/**
+	 * Transient holding the connected user's subscriptions, see get_subscriptions().
+	 */
+	private const CACHE_KEY_SUBSCRIPTIONS = '_woocommerce_helper_subscriptions';
+
+	/**
 	 * Transient holding the last failed Helper API subscriptions response, so the
 	 * failure can be surfaced to the merchant instead of rendering as an empty
 	 * subscription list.
@@ -1015,7 +1025,7 @@ class WC_Helper {
 			if ( ! empty( $install_product_key ) ) {
 				$new_url = add_query_arg(
 					array(
-						'install' => $install_product_key,
+						'install' => rawurlencode( $install_product_key ),
 					),
 					$new_url
 				);
@@ -1040,23 +1050,20 @@ class WC_Helper {
 			wp_die( 'Could not verify nonce' );
 		}
 
+		$funnel_id         = wp_generate_uuid4();
 		$redirect_url_args = array(
 			'page'             => self::get_source_page(),
 			'section'          => 'helper',
 			'wc-helper-return' => 1,
-			'wc-helper-nonce'  => wp_create_nonce( 'connect' ),
+			'wc-helper-state'  => self::create_connect_state(),
+			'funnel_id'        => $funnel_id,
 		);
 
-		if ( isset( $_GET['install'] ) ) {
-			$redirect_url_args['install'] = sanitize_text_field( wp_unslash( $_GET['install'] ) );
-		}
-
-		if ( isset( $_GET['utm_source'] ) ) {
-			$redirect_url_args['utm_source'] = wc_clean( wp_unslash( $_GET['utm_source'] ) );
-		}
-
-		if ( isset( $_GET['utm_campaign'] ) ) {
-			$redirect_url_args['utm_campaign'] = wc_clean( wp_unslash( $_GET['utm_campaign'] ) );
+		// add_query_arg() does not encode values, so encode them here to keep each one a single parameter.
+		foreach ( array( 'install', 'utm_source', 'utm_campaign' ) as $key ) {
+			if ( isset( $_GET[ $key ] ) && is_string( $_GET[ $key ] ) ) {
+				$redirect_url_args[ $key ] = rawurlencode( sanitize_text_field( wp_unslash( $_GET[ $key ] ) ) );
+			}
 		}
 
 		$redirect_uri = add_query_arg(
@@ -1089,8 +1096,12 @@ class WC_Helper {
 
 		/**
 		 * Fires when the Helper connection process is initiated.
+		 *
+		 * @since 11.4.0 Added the `$funnel_id` parameter.
+		 *
+		 * @param string $funnel_id Id of this connect attempt, carried through WooCommerce.com in the redirect URI.
 		 */
-		do_action( 'woocommerce_helper_connect_start' );
+		do_action( 'woocommerce_helper_connect_start', $funnel_id );
 
 		// Ignore all previously dismissed connected notices.
 		delete_metadata( 'user', 0, \Automattic\WooCommerce\Admin\PluginsHelper::DISMISS_CONNECT_NOTICE, '', true );
@@ -1126,17 +1137,32 @@ class WC_Helper {
 	 * @return never
 	 */
 	private static function _helper_auth_return() {
-		if ( empty( $_GET['wc-helper-nonce'] ) || ! wp_verify_nonce( wp_unslash( $_GET['wc-helper-nonce'] ), 'connect' ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-			self::log( 'Could not verify nonce in _helper_auth_return' );
-			wp_die( 'Something went wrong' );
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- The single-use connect state below protects this step instead of a nonce.
+		if ( ! self::consume_connect_state( wp_unslash( $_GET['wc-helper-state'] ?? '' ) ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			self::log( 'Could not verify connect state in _helper_auth_return' );
+			wp_die(
+				esc_html__( 'This connection request has expired or was already used. Please connect your store again.', 'woocommerce' ),
+				esc_html__( 'Connection expired', 'woocommerce' ),
+				array(
+					'response'  => 403,
+					'link_url'  => esc_url_raw( admin_url( 'admin.php?page=wc-admin&tab=my-subscriptions&path=%2Fextensions' ) ),
+					'link_text' => esc_html__( 'Try again', 'woocommerce' ),
+				)
+			);
 		}
+
+		$funnel_id = WC_Helper_API::validate_funnel_id( wp_unslash( $_GET['funnel_id'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 
 		// Bail if the user clicked deny.
 		if ( ! empty( $_GET['deny'] ) ) {
 			/**
 			 * Fires when the Helper connection process is denied/cancelled.
+			 *
+			 * @since 11.4.0 Added the `$funnel_id` parameter.
+			 *
+			 * @param string $funnel_id Id of this connect attempt, empty when the return URL has no valid one.
 			 */
-			do_action( 'woocommerce_helper_denied' );
+			do_action( 'woocommerce_helper_denied', $funnel_id );
 
 			wp_safe_redirect(
 				self::get_helper_redirect_url(
@@ -1155,15 +1181,21 @@ class WC_Helper {
 			wp_die( 'Something went wrong' );
 		}
 
+		$access_token_body = array(
+			'request_token' => wp_unslash( $_GET['request_token'] ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			'home_url'      => home_url(),
+		);
+
+		if ( '' !== $funnel_id ) {
+			$access_token_body['funnel_id'] = $funnel_id;
+		}
+
 		// Obtain an access token.
 		$request = WC_Helper_API::post(
 			'oauth/access_token',
 			array(
 				'timeout' => 30,
-				'body'    => array(
-					'request_token' => wp_unslash( $_GET['request_token'] ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-					'home_url'      => home_url(),
-				),
+				'body'    => $access_token_body,
 			)
 		);
 
@@ -1184,8 +1216,12 @@ class WC_Helper {
 
 		/**
 		 * Fires when the Helper connection process has completed successfully.
+		 *
+		 * @since 11.4.0 Added the `$funnel_id` parameter.
+		 *
+		 * @param string $funnel_id Id of this connect attempt, empty when the return URL has no valid one.
 		 */
-		do_action( 'woocommerce_helper_connected' );
+		do_action( 'woocommerce_helper_connected', $funnel_id );
 
 		// Enable tracking when connected.
 		if ( class_exists( 'WC_Tracker' ) ) {
@@ -1201,10 +1237,8 @@ class WC_Helper {
 
 		// If connecting through in-app purchase, redirects back to WooCommerce.com
 		// for product installation.
-		if ( ! empty( $_GET['wccom-install-url'] ) ) {
-			wp_redirect( wp_unslash( $_GET['wccom-install-url'] ) );
-			exit;
-		}
+		self::maybe_redirect_to_wccom_install_url( wp_unslash( $_GET['wccom-install-url'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
 		wp_safe_redirect(
 			self::get_helper_redirect_url(
@@ -1216,6 +1250,74 @@ class WC_Helper {
 			)
 		);
 		die();
+	}
+
+	/**
+	 * Creates a random value for the current user that the OAuth return step must bring back.
+	 *
+	 * @return string
+	 */
+	private static function create_connect_state(): string {
+		$state = wp_generate_password( 32, false );
+		set_transient( self::get_connect_state_key( $state ), 1, DAY_IN_SECONDS );
+		return $state;
+	}
+
+	/**
+	 * Checks that the OAuth return value was created for the current user, and removes it so it works once.
+	 *
+	 * @param mixed $state Value from the return URL.
+	 * @return bool
+	 */
+	private static function consume_connect_state( $state ): bool {
+		if ( ! is_string( $state ) || '' === $state ) {
+			return false;
+		}
+
+		$key = self::get_connect_state_key( $state );
+
+		// The delete has to succeed too, so two requests with the same value can't both pass.
+		return false !== get_transient( $key ) && delete_transient( $key );
+	}
+
+	/**
+	 * Transient name for a connect state, one per value so connects started in several tabs each work.
+	 *
+	 * @param string $state Connect state.
+	 * @return string
+	 */
+	private static function get_connect_state_key( string $state ): string {
+		return self::CONNECT_STATE_TRANSIENT_PREFIX . get_current_user_id() . '_' . hash( 'sha256', $state );
+	}
+
+	/**
+	 * Redirects to the in-app purchase install URL and exits, but only when it points at this site or WooCommerce.com.
+	 *
+	 * @param mixed $url URL from the return request.
+	 * @return void
+	 */
+	private static function maybe_redirect_to_wccom_install_url( $url ): void {
+		if ( ! is_string( $url ) || '' === $url ) {
+			return;
+		}
+
+		$url         = esc_url_raw( $url );
+		$wccom_hosts = array(
+			(string) wp_parse_url( WC_Helper_API::url( '' ), PHP_URL_HOST ),
+			(string) wp_parse_url( self::get_woocommerce_com_base_url(), PHP_URL_HOST ),
+		);
+		$allow_host  = static function ( $hosts ) use ( $wccom_hosts ) {
+			return array_merge( is_array( $hosts ) ? $hosts : array(), $wccom_hosts );
+		};
+
+		add_filter( 'allowed_redirect_hosts', $allow_host );
+		if ( '' !== wp_validate_redirect( $url, '' ) ) {
+			wp_safe_redirect( $url );
+			exit;
+		}
+		remove_filter( 'allowed_redirect_hosts', $allow_host );
+
+		self::log( 'Ignored an in-app purchase install URL outside WooCommerce.com in _helper_auth_return' );
 	}
 
 	/**
@@ -1290,7 +1392,8 @@ class WC_Helper {
 		do_action( 'woocommerce_helper_subscriptions_refresh' );
 		self::_flush_authentication_cache();
 		self::_flush_subscriptions_cache();
-		self::_flush_updates_cache();
+		// Keep the cached updates so they're still listed if the forced check fails.
+		WC_Helper_Updater::expire_updates_cache();
 		self::flush_product_usage_notice_rules_cache();
 
 		// A manual refresh resets any rate-limit backoff so the subsequent
@@ -1681,7 +1784,7 @@ class WC_Helper {
 	/**
 	 * Get subscription state of a given product ID.
 	 *
-	 * @since TBD
+	 * @since 9.2.0
 	 *
 	 * @param int $product_id The product id.
 	 *
@@ -2100,6 +2203,17 @@ class WC_Helper {
 	}
 
 	/**
+	 * Whether the subscription list is cached, so get_subscriptions() won't call WooCommerce.com.
+	 *
+	 * @since 11.3.0
+	 *
+	 * @return bool
+	 */
+	public static function has_cached_subscriptions(): bool {
+		return is_array( get_transient( self::CACHE_KEY_SUBSCRIPTIONS ) );
+	}
+
+	/**
 	 * Get the connected user's subscriptions.
 	 *
 	 * @return array
@@ -2107,7 +2221,7 @@ class WC_Helper {
 	 * phpcs:ignore Squiz.Commenting.FunctionCommentThrowTag.Missing -- As we wrap the throw in a try/catch.
 	 */
 	public static function get_subscriptions() {
-		$cache_key = '_woocommerce_helper_subscriptions';
+		$cache_key = self::CACHE_KEY_SUBSCRIPTIONS;
 		$data      = get_transient( $cache_key );
 		if ( false !== $data ) {
 			if ( is_array( $data ) ) {
@@ -2126,6 +2240,9 @@ class WC_Helper {
 
 		try {
 			$request_uri = wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			$is_ajax     = false !== stripos( $request_uri, 'admin-ajax.php' );
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Only labels the request; the ajax handler checks its own nonce.
+			$ajax_action = $is_ajax ? sanitize_text_field( wp_unslash( $_REQUEST['action'] ?? '' ) ) : '';
 			$source      = '';
 			if ( WC_Helper_API_Backoff::is_refresh_request() ) :
 				$source = 'refresh-button';
@@ -2135,7 +2252,9 @@ class WC_Helper {
 				$source = 'plugins';
 			elseif ( false !== stripos( $request_uri, 'wc-admin' ) ) :
 				$source = 'inbox-notes';
-			elseif ( false !== stripos( $request_uri, 'admin-ajax.php' ) ) :
+			elseif ( 'woocommerce_load_status_widget' === $ajax_action ) :
+				$source = 'dashboard-widget';
+			elseif ( $is_ajax ) :
 				$source = 'heartbeat-api';
 			elseif ( false !== stripos( $request_uri, 'installer' ) ) :
 				$source = 'wccom-site-installer';
@@ -2301,9 +2420,13 @@ class WC_Helper {
 
 			$subscription['local'] = self::get_subscription_local_data( $subscription );
 
-			$subscription['has_update'] = false;
+			$subscription['has_update']              = false;
+			$subscription['update_requires_php_met'] = true;
 			if ( $subscription['local']['installed'] && ! empty( $updates[ $subscription['product_id'] ] ) ) {
 				$subscription['has_update'] = version_compare( $updates[ $subscription['product_id'] ]['version'], $subscription['local']['version'], '>' );
+				// Mirrors core's pre-download check (no error code); a malformed value counts as met, as before.
+				$requires_php                            = $updates[ $subscription['product_id'] ]['requires_php'] ?? '';
+				$subscription['update_requires_php_met'] = ! is_scalar( $requires_php ) || is_php_version_compatible( (string) $requires_php );
 			}
 
 			if ( ! empty( $updates[ $subscription['product_id'] ] ) ) {
@@ -3053,7 +3176,7 @@ class WC_Helper {
 	 * @return void
 	 */
 	public static function _flush_subscriptions_cache() {
-		delete_transient( '_woocommerce_helper_subscriptions' );
+		delete_transient( self::CACHE_KEY_SUBSCRIPTIONS );
 	}
 
 	/**
@@ -3289,6 +3412,8 @@ class WC_Helper {
 		}
 
 		self::_flush_subscriptions_cache();
+		// A backoff from the pre-connect (public) update-check shouldn't block the first authenticated one.
+		WC_Helper_API_Backoff::clear( WC_Helper_API_Backoff::REQUEST_TYPE_UPDATE_CHECK );
 		self::_flush_updates_cache();
 		self::flush_product_usage_notice_rules_cache();
 	}

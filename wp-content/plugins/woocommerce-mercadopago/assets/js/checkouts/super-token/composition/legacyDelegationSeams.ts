@@ -6,12 +6,14 @@
  * The legacy classes remain state-holders with a delegate+fallback casca; the fallback keeps stores
  * safe if a seam fails. These sessions shrink as the primitives are ported into the tree.
  */
+import { captureTelemetryMetrics } from '@super-token/adapters/platform/checkoutTelemetryContext';
 import { FinalizeSuperTokenPayment } from '@super-token/useCases/FinalizeSuperTokenPayment';
 import { SelectSavedPaymentMethod } from '@super-token/useCases/SelectSavedPaymentMethod';
 import type { SelectionMetrics } from '@super-token/useCases/SelectSavedPaymentMethod';
 import { ResetFlow } from '@super-token/useCases/ResetFlow';
 import { GetAccountPaymentMethods } from '@super-token/useCases/GetAccountPaymentMethods';
 import type { AuthenticatorMetrics } from '@super-token/useCases/GetAccountPaymentMethods';
+import { CoordinateAccountPaymentMethods } from '@super-token/useCases/CoordinateAccountPaymentMethods';
 import { AuthorizePayment } from '@super-token/useCases/AuthorizePayment';
 import type { AuthorizePaymentMetrics } from '@super-token/useCases/AuthorizePayment';
 import { FetchAndRenderPaymentMethods } from '@super-token/useCases/FetchAndRenderPaymentMethods';
@@ -64,7 +66,18 @@ import type {
   LegacyAuthenticator,
   LegacyAccountPaymentMethodsSource,
 } from '@super-token/adapters/session/LegacyAuthenticatorSession';
-import type { PaymentMethod } from '@super-token/types/external-globals';
+import type {
+  AccountPaymentMethod,
+  PaymentMethod,
+  SmartTransferPaymentMethod,
+} from '@super-token/types/external-globals';
+import {
+  partitionAccountPaymentMethods,
+} from '@super-token/core/checkoutSession/AccountPaymentMethodsPartition';
+import {
+  isValidBuyerEmail,
+  normalizeBuyerEmail,
+} from '@super-token/core/checkoutSession/BuyerEmail';
 import { MPSuperTokenErrorCodes } from '@super-token/core/checkoutSession/ErrorClassification';
 import { resolveCheckoutValidation } from '@super-token/adapters/validation/checkoutValidationResolver';
 import type {
@@ -96,12 +109,12 @@ function finalizeBlocks(input: Omit<BlocksCheckoutDeps, 'finalize'>): Promise<Bl
 // reads them (replaces the legacy shared/v2.1 validators). Metrics are read from the live
 // window.mpSuperTokenMetrics singleton at call time — keeping window.* at the composition edge.
 function resolveCheckoutValidationSeam(response: unknown): CheckoutValidationVerdict {
-  const metrics = window.mpSuperTokenMetrics as unknown as CheckoutValidationMetrics | undefined;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as CheckoutValidationMetrics | undefined);
   return resolveCheckoutValidation(response, metrics);
 }
 
 function hasWooCommerceValidationErrorsSeam(): boolean {
-  const metrics = window.mpSuperTokenMetrics as unknown as WooCommerceValidationMetrics | undefined;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as WooCommerceValidationMetrics | undefined);
   return hasWooCommerceValidationErrors(metrics);
 }
 
@@ -119,9 +132,9 @@ function selectSavedPaymentMethod(
   paymentMethodElement: HTMLElement,
 ): Promise<void> {
   const controller = window.mpSuperTokenPaymentMethods as unknown as LegacyPaymentMethodsController;
-  const metrics = window.mpSuperTokenMetrics as unknown as SelectionMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as SelectionMetrics);
   return selectUseCase.execute({
-    session: new LegacySelectionSession(controller),
+    session: new LegacySelectionSession(controller, paymentMethodElement),
     metrics,
     paymentMethod,
     paymentMethodElement,
@@ -145,24 +158,60 @@ function resetOnError(preserveSelection: boolean): void {
 
 // One shared instance: the use case is stateless orchestration over the injected session.
 const getAccountPaymentMethodsUseCase = new GetAccountPaymentMethods();
+const coordinateAccountPaymentMethodsUseCase = new CoordinateAccountPaymentMethods();
 
 // Hybrid: the legacy authenticator still owns the handle/token state and the SDK primitives,
 // and the legacy controller still owns the account fetch. This wraps both as the load session
 // so the use case drives the *order* and the fail-safe gates while the state stays legacy —
 // the scaffold that shrinks as the primitives are ported into the tree.
+function getCoordinatedAccountPaymentMethods(
+  amount: string | null,
+  buyerEmail: string,
+): Promise<AccountPaymentMethod[] | null> {
+  const normalizedEmail = normalizeBuyerEmail(buyerEmail);
+  if (!isValidBuyerEmail(normalizedEmail)) {
+    return Promise.resolve(null);
+  }
+
+  const authenticator = window.mpSuperTokenAuthenticator as unknown as LegacyAuthenticator;
+
+  if (typeof authenticator?.getCoordinatedAccountPaymentMethods === 'function') {
+    return authenticator.getCoordinatedAccountPaymentMethods(amount, normalizedEmail);
+  }
+
+  const paymentMethods = window.mpSuperTokenPaymentMethods as unknown as LegacyAccountPaymentMethodsSource;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as AuthenticatorMetrics);
+  if (!authenticator || !paymentMethods || !metrics) {
+    return Promise.resolve(null);
+  }
+
+  return coordinateAccountPaymentMethodsUseCase.execute({
+    amount,
+    buyerEmail: normalizedEmail,
+    fetch: (signal) => getAccountPaymentMethodsUseCase.execute({
+      session: new LegacyAuthenticatorSession(authenticator, paymentMethods),
+      metrics,
+      amount,
+      buyerEmail: normalizedEmail,
+      signal,
+    }),
+  });
+}
+
 function getAccountPaymentMethods(
   amount: string | null,
   buyerEmail: string,
 ): Promise<PaymentMethod[] | null> {
-  const authenticator = window.mpSuperTokenAuthenticator as unknown as LegacyAuthenticator;
-  const paymentMethods = window.mpSuperTokenPaymentMethods as unknown as LegacyAccountPaymentMethodsSource;
-  const metrics = window.mpSuperTokenMetrics as unknown as AuthenticatorMetrics;
-  return getAccountPaymentMethodsUseCase.execute({
-    session: new LegacyAuthenticatorSession(authenticator, paymentMethods),
-    metrics,
-    amount,
-    buyerEmail,
-  });
+  return getCoordinatedAccountPaymentMethods(amount, buyerEmail)
+    .then((methods) => methods ? partitionAccountPaymentMethods(methods).superToken : null);
+}
+
+function getSmartTransferPaymentMethods(
+  amount: string | null,
+  buyerEmail: string,
+): Promise<SmartTransferPaymentMethod[] | null> {
+  return getCoordinatedAccountPaymentMethods(amount, buyerEmail)
+    .then((methods) => methods ? partitionAccountPaymentMethods(methods).smartTransfer : null);
 }
 
 // ─── Authorize at submit (Phase 8) ───────────────────────────────────────────
@@ -177,7 +226,7 @@ const authorizePaymentUseCase = new AuthorizePayment();
 function authorizePayment(pseudotoken: string): Promise<void> {
   const authenticator = window.mpSuperTokenAuthenticator as unknown as LegacyAuthenticator;
   const paymentMethods = window.mpSuperTokenPaymentMethods as unknown as LegacyAccountPaymentMethodsSource;
-  const metrics = window.mpSuperTokenMetrics as unknown as AuthorizePaymentMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as AuthorizePaymentMetrics);
   return authorizePaymentUseCase.execute({
     session: new LegacyAuthenticatorSession(authenticator, paymentMethods),
     metrics,
@@ -197,7 +246,7 @@ const fetchAndRenderUseCase = new FetchAndRenderPaymentMethods();
 // and the e-mail gate while the state stays legacy.
 function fetchAndRenderPaymentMethods(): Promise<void> {
   const triggerHandler = window.mpSuperTokenTriggerHandler as unknown as LegacyLoadTriggerHandler;
-  const metrics = window.mpSuperTokenMetrics as unknown as LegacyLoadMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as LegacyLoadMetrics);
   return fetchAndRenderUseCase.execute({
     session: new LegacyTriggerSession(triggerHandler),
     metrics: createFetchAndRenderMetrics(metrics),
@@ -216,7 +265,7 @@ const loadSuperTokenUseCase = new LoadSuperToken();
 // stays legacy.
 function loadSuperToken(currentAmount: string): Promise<void> {
   const triggerHandler = window.mpSuperTokenTriggerHandler as unknown as LegacyLoadOrchestrationTriggerHandler;
-  const metrics = window.mpSuperTokenMetrics as unknown as LegacyLoadOrchestrationMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as LegacyLoadOrchestrationMetrics);
   return loadSuperTokenUseCase.execute({
     session: new LegacyLoadOrchestrationSession(triggerHandler),
     metrics: createLoadSuperTokenMetrics(metrics),
@@ -247,6 +296,15 @@ const resetCustomCheckoutUseCase = new ResetCustomCheckout();
 // while the state stays legacy — the scaffold that shrinks as the primitives are ported.
 function resetCustomCheckout(shouldClearCache: boolean): void {
   const triggerHandler = window.mpSuperTokenTriggerHandler as unknown as LegacyResetCustomCheckoutTriggerHandler;
+
+  // In the hybrid runtime an older authenticator does not own the shared coordinator.
+  // Clear this composition-level cache with the same reset that invalidates the
+  // legacy authenticator/token state, otherwise an equal amount/e-mail can reuse
+  // methods without rebuilding the handle required at authorization time.
+  if (shouldClearCache) {
+    coordinateAccountPaymentMethodsUseCase.invalidate();
+  }
+
   resetCustomCheckoutUseCase.execute({
     session: new LegacyResetCustomCheckoutSession(triggerHandler),
     shouldClearCache,
@@ -263,7 +321,7 @@ const handleErrorUseCase = new HandleError();
 // the error session so the use case drives the *order* and the display branch while the
 // primitives keep coming from the legacy instances — the scaffold that shrinks as they are ported.
 function handleError(exception: unknown): string {
-  const metrics = window.mpSuperTokenMetrics as unknown as LegacyErrorMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as LegacyErrorMetrics);
   const controller = window.mpSuperTokenPaymentMethods as unknown as LegacyErrorPaymentMethods;
   return handleErrorUseCase.execute({
     session: new LegacyErrorHandlerSession(metrics, controller),
@@ -282,7 +340,7 @@ const restorePreloadedUseCase = new RestorePreloadedPaymentMethod();
 // coming from the legacy — the scaffold that shrinks as they are ported into the tree.
 function restorePreloadedPaymentMethod(): Promise<void> {
   const triggerHandler = window.mpSuperTokenTriggerHandler as unknown as LegacyRestoreTriggerHandler;
-  const metrics = window.mpSuperTokenMetrics as unknown as LegacyRestoreMetrics;
+  const metrics = captureTelemetryMetrics(window.mpSuperTokenMetrics as unknown as LegacyRestoreMetrics);
   return restorePreloadedUseCase.execute({
     session: new LegacyRestoreSession(triggerHandler, metrics),
   });
@@ -316,6 +374,10 @@ export function publishLegacyDelegationSeams(): void {
   globalBridge.publishSelectors({ selectSavedPaymentMethod });
   globalBridge.publishReset({ resetOnError });
   globalBridge.publishAccountPaymentMethods({ getAccountPaymentMethods });
+  globalBridge.publishFastPaymentsEligibility({
+    isValidBuyerEmail,
+    getSmartTransferPaymentMethods,
+  });
   globalBridge.publishAuthorizePayment({ authorizePayment });
   globalBridge.publishFetchAndRender({ fetchAndRenderPaymentMethods });
   globalBridge.publishLoad({ loadSuperToken });

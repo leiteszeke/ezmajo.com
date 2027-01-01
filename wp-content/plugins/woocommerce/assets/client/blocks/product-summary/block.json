@@ -9,18 +9,6 @@
 			"type": "number",
 			"default": 0
 		},
-		"isDescendentOfQueryLoop": {
-			"type": "boolean",
-			"default": false
-		},
-		"isDescendentOfSingleProductTemplate": {
-			"type": "boolean",
-			"default": false
-		},
-		"isDescendentOfSingleProductBlock": {
-			"type": "boolean",
-			"default": false
-		},
 		"isDescendantOfAllProducts": {
 			"type": "boolean",
 			"default": false
@@ -82,6 +70,8 @@
 	],
 	"usesContext": [ "query", "queryId", "postId" ],
 	"keywords": [ "WooCommerce" ],
+	"style": "file:../product-summary.css",
+	"viewScript": "file:../product-summary-frontend.js",
 	"textdomain": "woocommerce",
 	"apiVersion": 3,
 	"$schema": "https://schemas.wp.org/trunk/block.json"

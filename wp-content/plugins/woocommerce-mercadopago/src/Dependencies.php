@@ -2,8 +2,10 @@
 
 namespace MercadoPago\Woocommerce;
 
-use MercadoPago\PP\Sdk\HttpClient\HttpClient;
-use MercadoPago\PP\Sdk\HttpClient\Requester\CurlRequester;
+use MercadoPago\Woocommerce\Api\Core\CoreApi;
+use MercadoPago\Woocommerce\Api\Core\CoreApiClient;
+use MercadoPago\Woocommerce\Api\Http\HttpClientInterface;
+use MercadoPago\Woocommerce\Api\Http\WordPressHttpClient;
 use MercadoPago\Woocommerce\Admin\Settings;
 use MercadoPago\Woocommerce\Configs\Metadata;
 use MercadoPago\Woocommerce\Endpoints\IntegrationWebhook;
@@ -56,8 +58,12 @@ use MercadoPago\Woocommerce\HealthMonitor\ScriptHealthMonitor;
 use MercadoPago\Woocommerce\Libraries\Logs\Logs;
 use MercadoPago\Woocommerce\Libraries\Logs\Transports\File;
 use MercadoPago\Woocommerce\Libraries\Logs\Transports\Remote;
+use MercadoPago\Woocommerce\Order\CancellationObservationStore;
+use MercadoPago\Woocommerce\Order\OrderCancellationTelemetry;
 use MercadoPago\Woocommerce\Order\OrderShipping;
 use MercadoPago\Woocommerce\Order\OrderStatus;
+use MercadoPago\Woocommerce\Order\PixStatusRetry;
+use MercadoPago\Woocommerce\Order\PaymentReconciliation;
 use MercadoPago\Woocommerce\Translations\AdminTranslations;
 use MercadoPago\Woocommerce\Translations\StoreTranslations;
 use MercadoPago\Woocommerce\IO\Downloader;
@@ -161,6 +167,10 @@ class Dependencies
 
     public Requester $requesterHelper;
 
+    public HttpClientInterface $httpClient;
+
+    public CoreApi $coreApi;
+
     public Session $sessionHelper;
 
     public Strings $stringsHelper;
@@ -176,6 +186,18 @@ class Dependencies
     public OrderShipping $orderShipping;
 
     public OrderStatus $orderStatus;
+
+    private OrderCancellationTelemetry $cancellationTelemetry;
+
+    public PixStatusRetry $pixStatusRetry;
+
+    public PaymentReconciliation $paymentReconciliation;
+
+    public \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderOperations $smartPixOperations;
+
+    public \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixNativeEffects $smartPixNativeEffects;
+
+    public \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderSync $smartPixOrderSync;
 
     public AdminTranslations $adminTranslations;
 
@@ -216,6 +238,8 @@ class Dependencies
         $this->stringsHelper           = new Strings();
         $this->orderBilling            = new OrderBilling();
         $this->orderShipping           = new OrderShipping();
+        $this->httpClient              = new WordPressHttpClient(Requester::BASEURL_MP);
+        $this->coreApi                 = new CoreApi(new CoreApiClient($this->httpClient));
         $this->requesterHelper         = $this->setRequester();
         $this->storeConfig             = $this->setStore();
         $this->logs                    = $this->setLogs();
@@ -235,7 +259,21 @@ class Dependencies
         $this->funnel                  = $this->setFunnel();
         $this->gatewayHook             = $this->setGateway();
         $this->nonceHelper             = $this->setNonce();
+        $this->cancellationTelemetry   = new OrderCancellationTelemetry(
+            $this->storeConfig,
+            $this->sellerConfig,
+            $this->orderMetadata,
+            new CancellationObservationStore()
+        );
         $this->orderStatus             = $this->setOrderStatus();
+        $this->pixStatusRetry          = new PixStatusRetry(
+            $this->orderStatus,
+            $this->logs
+        );
+        $this->smartPixNativeEffects   = new \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixNativeEffects();
+        $this->smartPixOrderSync       = $this->setSmartPixOrderSync();
+        $this->smartPixOperations      = $this->setSmartPixOperations();
+        $this->paymentReconciliation   = $this->setPaymentReconciliation();
         $this->cronHelper              = $this->setCronHelper();
         $this->currentUserHelper       = $this->setCurrentUser();
         $this->orderHook               = $this->setOrder();
@@ -286,10 +324,7 @@ class Dependencies
      */
     private function setRequester(): Requester
     {
-        $curlRequester = new CurlRequester();
-        $httpClient    = new HttpClient(Requester::BASEURL_MP, $curlRequester);
-
-        return new Requester($httpClient);
+        return new Requester($this->httpClient);
     }
 
     /**
@@ -393,7 +428,123 @@ class Dependencies
             $this->orderMetadata,
             $this->sellerConfig,
             $this->requesterHelper,
-            $this->logs
+            $this->logs,
+            null,
+            null,
+            null,
+            $this->cancellationTelemetry
+        );
+    }
+
+    private function setSmartPixOperations(): \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderOperations
+    {
+        global $wpdb;
+
+        $context = new \MercadoPago\Woocommerce\SmartPix\Adapters\Telemetry\SmartPixMetricContext();
+        $telemetry = \MercadoPago\Woocommerce\SmartPix\Adapters\Telemetry\SmartPixTelemetry::fromPlugin($this, $context);
+
+        $applicator = new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixStateApplicator(
+            $this->orderMetadata,
+            new \MercadoPago\Woocommerce\SmartPix\Core\SmartPixStateReducer(),
+            $this->sellerConfig,
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixEffectOwnership($wpdb),
+            $telemetry,
+            $this->smartPixNativeEffects,
+            [$this->orderStatus, 'addSmartPixStatusNotes'],
+            null,
+            [$this->orderStatus, 'recordConfirmedSmartPixApproval']
+        );
+        $processor = new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixMutationProcessor(
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Http\RealSmartPixOrderClient(
+                new WordPressHttpClient('https://api.mercadopago.com', 10),
+                $this->sellerConfig,
+                $this->storeConfig,
+                $telemetry,
+                'pending_query',
+                null,
+                true
+            ),
+            $this->orderMetadata,
+            $this->sellerConfig,
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixOperationRepository(),
+            static function (string $event, $value, ?string $message): void {
+                // Compatibility callback for standalone mutation harnesses. Production uses the semantic sink.
+            },
+            [$applicator, 'apply'],
+            $telemetry
+        );
+        return new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderOperations(
+            $this->orderMetadata,
+            $processor,
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\WooCommerce\SmartPixRefundContext($this->orderMetadata),
+            null,
+            $this->smartPixNativeEffects
+        );
+    }
+
+    private function setPaymentReconciliation(): PaymentReconciliation
+    {
+        return new PaymentReconciliation(
+            $this->orderMetadata,
+            $this->orderStatus,
+            $this->requesterHelper,
+            $this->logs,
+            $this->smartPixOperations,
+            $this->cancellationTelemetry
+        );
+    }
+
+    private function setSmartPixOrderSync(): \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderSync
+    {
+        global $wpdb;
+
+        $telemetry = \MercadoPago\Woocommerce\SmartPix\Adapters\Telemetry\SmartPixTelemetry::fromPlugin($this);
+        $query = new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderQuery(
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Http\RealSmartPixOrderClient(
+                new WordPressHttpClient(Requester::BASEURL_MP, 10),
+                $this->sellerConfig,
+                $this->storeConfig,
+                $telemetry
+            ),
+            $this->orderMetadata,
+            $this->sellerConfig,
+            $telemetry
+        );
+        // A native partial refund needs the authenticated refund-history snapshot.
+        // Keep ordinary reads for orders without a local refund, including external
+        // partial refunds that cannot safely be reconciled by this admin action.
+        $partialRefundQuery = new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderQuery(
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Http\RealSmartPixOrderClient(
+                new WordPressHttpClient(Requester::BASEURL_MP, 10),
+                $this->sellerConfig,
+                $this->storeConfig,
+                $telemetry,
+                'pending_query',
+                null,
+                true
+            ),
+            $this->orderMetadata,
+            $this->sellerConfig,
+            $telemetry
+        );
+        $apply = new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixStateApplicator(
+            $this->orderMetadata,
+            new \MercadoPago\Woocommerce\SmartPix\Core\SmartPixStateReducer(),
+            $this->sellerConfig,
+            new \MercadoPago\Woocommerce\SmartPix\Adapters\Persistence\SmartPixEffectOwnership($wpdb),
+            $telemetry,
+            $this->smartPixNativeEffects,
+            [$this->orderStatus, 'addSmartPixStatusNotes'],
+            null,
+            [$this->orderStatus, 'recordConfirmedSmartPixApproval']
+        );
+        return new \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderSync(
+            $this->orderMetadata,
+            static function (\WC_Order $order) use ($query, $partialRefundQuery): array {
+                $hasPartialRefund = \MercadoPago\Woocommerce\SmartPix\UseCases\SmartPixOrderSync::hasNativePartialRefund($order);
+                return ($hasPartialRefund ? $partialRefundQuery : $query)->query($order, 'server');
+            },
+            [$apply, 'apply']
         );
     }
 
@@ -454,6 +605,7 @@ class Dependencies
             $this->templateHook,
             $this->orderMetadata,
             $this->orderStatus,
+            $this->paymentReconciliation,
             $this->adminTranslations,
             $this->storeTranslations,
             $this->storeConfig,
@@ -465,7 +617,10 @@ class Dependencies
             $this->cronHelper,
             $this->currentUserHelper,
             $this->requesterHelper,
-            $this->logs
+            $this->logs,
+            $this->smartPixOperations,
+            $this->smartPixOrderSync,
+            $this->cancellationTelemetry
         );
     }
 
@@ -508,7 +663,8 @@ class Dependencies
             $this->sellerConfig,
             $this->optionsHook,
             $this->urlHelper,
-            $this->storeConfig
+            $this->storeConfig,
+            $this->coreApi->exchange
         );
     }
 
@@ -557,6 +713,7 @@ class Dependencies
     private function setFunnel(): Funnel
     {
         return new Funnel(
+            $this->coreApi->funnel,
             $this->storeConfig,
             $this->sellerConfig,
             $this->countryHelper,

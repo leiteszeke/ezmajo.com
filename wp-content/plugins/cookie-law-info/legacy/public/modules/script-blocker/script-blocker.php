@@ -176,7 +176,7 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 		public function update_script_blocker_status() {
 
 			if ( isset( $_POST['cli_update_script_blocker'] ) ) {
-				if ( ! current_user_can( 'manage_options' ) ) {
+				if ( ! cky_current_user_can_manage() ) {
 					wp_die( esc_html__( 'You do not have sufficient permission to perform this operation', 'cookie-law-info' ) );
 				}
 				check_admin_referer( $this->module_id );
@@ -202,7 +202,7 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 				'edit.php?post_type=' . CLI_POST_TYPE,
 				__( 'Script Blocker', 'cookie-law-info' ),
 				__( 'Script Blocker', 'cookie-law-info' ),
-				'manage_options',
+				cky_manage_capability(),
 				'cli-script-settings',
 				array( $this, 'integrations_settings_page' )
 			);
@@ -217,7 +217,7 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 		 */
 		public function integrations_settings_page() {
 
-			if ( ! current_user_can( 'manage_options' ) ) {
+			if ( ! cky_current_user_can_manage() ) {
 				wp_die( esc_html__( 'You do not have sufficient permission to perform this operation', 'cookie-law-info' ) );
 			}
 			if ( isset( $_GET['post_type'] ) && $_GET['post_type'] == CLI_POST_TYPE && isset( $_GET['page'] ) && $_GET['page'] == 'cli-script-settings' ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
@@ -352,7 +352,7 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 		public function change_plugin_status() {
 
 			check_ajax_referer( $this->module_id );
-			if ( ! current_user_can( 'manage_options' ) ) {
+			if ( ! cky_current_user_can_manage() ) {
 				wp_die( esc_html__( 'You do not have sufficient permission to perform this operation', 'cookie-law-info' ) );
 			}
 			$script_id = (int) ( isset( $_POST['script_id'] ) ? absint( $_POST['script_id'] ) : -1 );
@@ -477,6 +477,13 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 		 */
 
 		public function start_buffer() {
+			// Checked here, not in init_script_blocker(), which runs before the login can be verified and
+			// before the theme can add the filter. A visitor who opens an editor URL is still blocked, see
+			// cky_is_page_builder_request(). The filter is the one that keeps the bar out of page editors:
+			// return false to keep both on.
+			if ( apply_filters( 'wt_cli_hide_bar_on_page_editor', true ) && cky_is_page_builder_request() ) {
+				return;
+			}
 			ob_start( array( $this, 'init' ) );
 		}
 		/**
@@ -656,7 +663,7 @@ if ( ! class_exists( 'Cookie_Law_Info_Script_Blocker' ) ) {
 		/* change category of item on list page (ajax) */
 		public function cli_change_script_category() {
 
-			if ( current_user_can( 'manage_options' ) && check_ajax_referer( $this->module_id ) ) {
+			if ( cky_current_user_can_manage() && check_ajax_referer( $this->module_id ) ) {
 
 				$script_id = (int) ( isset( $_POST['script_id'] ) ? sanitize_text_field( wp_unslash( $_POST['script_id'] ) ) : -1 );
 				$category  = isset( $_POST['category'] ) ? sanitize_text_field( wp_unslash( $_POST['category'] ) ) : '';

@@ -39,6 +39,22 @@ abstract class Services {
 		add_action( 'cky_after_activate', array( $this, 'clear_cache' ) );
 		add_action( 'cky_clear_cache', array( $this, 'clear_cache' ) );
 	}
+
+	/**
+	 * Path pattern for the plugin's front-end script files, for optimizers
+	 * that match a script's URL or file path.
+	 *
+	 * The folder name must be the one in the script URL. It comes from
+	 * plugin_basename(), which WordPress maps back to the plugins folder for a
+	 * symlinked install; the folder of CLI_PLUGIN_BASEPATH would be the
+	 * symlink's target instead.
+	 *
+	 * @return string
+	 */
+	public static function script_path_pattern() {
+		return dirname( CLI_PLUGIN_BASENAME ) . '/lite/frontend/js/';
+	}
+
 	/**
 	 * Check if the the cache service is installed/active;
 	 *

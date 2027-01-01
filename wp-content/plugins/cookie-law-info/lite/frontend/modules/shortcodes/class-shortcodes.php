@@ -421,18 +421,18 @@ class Shortcodes {
 			$duration    = $cookie['duration'];
 			$description = isset( $description[ $this->language ] ) ? $description[ $this->language ] : '';
 			$duration    = isset( $duration[ $this->language ] ) ? $duration[ $this->language ] : '';
-			$table_body .= '<li>';
-			$table_body .= '<div>' . esc_html( isset( $contents['headers']['elements']['id'] ) ? $contents['headers']['elements']['id'] : '' ) . '</div>';
-			$table_body .= '<div>' . esc_html( $cookie['name'] ) . '</div>';
-			$table_body .= '</li>';
-			$table_body .= '<li>';
-			$table_body .= '<div>' . esc_html( isset( $contents['headers']['elements']['duration'] ) ? $contents['headers']['elements']['duration'] : '' ) . '</div>';
-			$table_body .= '<div>' . esc_html( $duration ) . '</div>';
-			$table_body .= '</li>';
-			$table_body .= '<li>';
-			$table_body .= '<div>' . esc_html( isset( $contents['headers']['elements']['description'] ) ? $contents['headers']['elements']['description'] : '' ) . '</div>';
-			$table_body .= '<div>' . wp_kses( $description, cky_allowed_html() ) . '</div>';
-			$table_body .= '</li>';
+			$table_body .= '<div class="cky-cookie-des-row">';
+			$table_body .= '<dt>' . esc_html( isset( $contents['headers']['elements']['id'] ) ? $contents['headers']['elements']['id'] : '' ) . '</dt>';
+			$table_body .= '<dd>' . esc_html( $cookie['name'] ) . '</dd>';
+			$table_body .= '</div>';
+			$table_body .= '<div class="cky-cookie-des-row">';
+			$table_body .= '<dt>' . esc_html( isset( $contents['headers']['elements']['duration'] ) ? $contents['headers']['elements']['duration'] : '' ) . '</dt>';
+			$table_body .= '<dd>' . esc_html( $duration ) . '</dd>';
+			$table_body .= '</div>';
+			$table_body .= '<div class="cky-cookie-des-row">';
+			$table_body .= '<dt>' . esc_html( isset( $contents['headers']['elements']['description'] ) ? $contents['headers']['elements']['description'] : '' ) . '</dt>';
+			$table_body .= '<dd>' . wp_kses( $description, cky_allowed_html() ) . '</dd>';
+			$table_body .= '</div>';
 
 			$html .= str_replace(
 				array(

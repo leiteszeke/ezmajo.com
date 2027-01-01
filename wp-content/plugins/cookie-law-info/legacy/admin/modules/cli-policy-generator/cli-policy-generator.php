@@ -96,7 +96,7 @@ class Cookie_Law_Info_Cli_Policy_Generator {
 			'edit.php?post_type=' . CLI_POST_TYPE,
 			__( 'Policy generator', 'cookie-law-info' ),
 			__( 'Policy generator', 'cookie-law-info' ),
-			'manage_options',
+			cky_manage_capability(),
 			'cookie-law-info-policy-generator',
 			array( $this, 'policy_generator_page' )
 		);

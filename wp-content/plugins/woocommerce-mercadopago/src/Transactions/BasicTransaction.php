@@ -16,13 +16,13 @@ class BasicTransaction extends AbstractPreferenceTransaction
      *
      * @param AbstractGateway $gateway
      * @param WC_Order $order
+     * @param array{gift_card: float, payable: float}|null $giftCardAmounts Validated PW amounts, or null when no redemption exists.
      *
      * @throws Exception
      */
-    public function __construct(AbstractGateway $gateway, WC_Order $order)
+    public function __construct(AbstractGateway $gateway, WC_Order $order, ?array $giftCardAmounts)
     {
-        parent::__construct($gateway, $order);
-
+        parent::__construct($gateway, $order, $giftCardAmounts);
         $this->setPaymentMethodsTransaction();
     }
 
@@ -51,7 +51,7 @@ class BasicTransaction extends AbstractPreferenceTransaction
     public function setInstallmentsTransaction(): void
     {
         $installments = (int) $this->mercadopago->hooks->options->getGatewayOption($this->gateway, 'installments', '24');
-        $this->transaction->payment_methods->installments = ($installments == 0) ? 12 : $installments;
+        $this->transaction['payment_methods']['installments'] = ($installments == 0) ? 12 : $installments;
     }
 
     /**
@@ -69,7 +69,7 @@ class BasicTransaction extends AbstractPreferenceTransaction
                     'id' => $excluded,
                 ];
 
-                $this->transaction->payment_methods->excluded_payment_methods->add($entity);
+                $this->transaction['payment_methods']['excluded_payment_methods'][] = $entity;
             }
         }
     }

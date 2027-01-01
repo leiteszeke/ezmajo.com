@@ -6,6 +6,8 @@
  * @package WooCommerce\Classes
  */
 
+use Automattic\WooCommerce\Internal\Utilities\OrderAnonymizationUtil;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -29,6 +31,16 @@ class WC_Privacy_Erasers {
 		);
 
 		$user = get_user_by( 'email', $email_address ); // Check if user has an ID in the DB to load stored personal data.
+
+		$coupon_data_store = WC_Data_Store::load( 'coupon' );
+		if ( $coupon_data_store->has_callable( 'remove_used_by_email_records' ) ) {
+			// @phpstan-ignore-next-line method.notFound (WC_Data_Store forwards the call to the coupon data store.)
+			$removed = $coupon_data_store->remove_used_by_email_records( (string) $email_address, $user instanceof WP_User ? $user->ID : 0 );
+			if ( $removed ) {
+				$response['messages'][]    = __( 'Removed customer email from coupon usage records', 'woocommerce' );
+				$response['items_removed'] = true;
+			}
+		}
 
 		if ( ! $user instanceof WP_User ) {
 			return $response;
@@ -259,6 +271,7 @@ class WC_Privacy_Erasers {
 				'shipping_state'      => 'address_state',
 				'shipping_country'    => 'address_country',
 				'shipping_phone'      => 'phone',
+				'customer_note'       => 'text',
 				'customer_id'         => 'numeric_id',
 				'transaction_id'      => 'numeric_id',
 			),
@@ -336,7 +349,11 @@ class WC_Privacy_Erasers {
 			}
 		}
 
-		$order->update_meta_data( '_anonymized', 'yes' );
+		$identities = $order->get_meta( '_coupon_usage_identities' );
+		if ( $identities && is_array( $identities ) ) {
+			$order->update_meta_data( '_coupon_usage_identities', array_fill_keys( array_keys( $identities ), '' ) );
+		}
+		$order->update_meta_data( OrderAnonymizationUtil::ANONYMIZED_META_KEY, 'yes' );
 		$order->save();
 
 		// Delete order notes which can contain PII.

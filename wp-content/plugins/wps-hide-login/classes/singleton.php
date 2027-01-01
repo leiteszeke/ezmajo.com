@@ -2,6 +2,11 @@
 
 namespace WPS\WPS_Hide_Login;
 
+// Exit if accessed directly.
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 /**
  * Singleton base class for having singleton implementation
  * This allows you to have only one instance of the needed object

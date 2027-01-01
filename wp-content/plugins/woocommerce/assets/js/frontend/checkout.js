@@ -142,6 +142,7 @@ jQuery( function ( $ ) {
 		updateTimer: false,
 		dirtyInput: false,
 		selectedPaymentMethod: false,
+		keepPaymentMethodRadioVisible: false,
 		xhr: false,
 		$order_review: $( '#order_review' ),
 		$checkout_form: $( 'form.checkout' ),
@@ -247,8 +248,25 @@ jQuery( function ( $ ) {
 				'input[name="payment_method"]'
 			);
 
-			// If there is one method, we can hide the radio input
-			if ( 1 === $payment_methods.length ) {
+			// The server leaves the list without a selection on purpose when a
+			// woocommerce_default_payment_method callback returns nothing.
+			var serverSelectedNone =
+				'no' ===
+				$payment_methods
+					.closest( 'ul.wc_payment_methods' )
+					.attr( 'data-preselected' );
+
+			// The shopper has to select a method themselves, so its radio must be on screen. It then stays
+			// there for as long as the page is open, also after later updates report the method as selected.
+			if ( serverSelectedNone ) {
+				wc_checkout_form.keepPaymentMethodRadioVisible = true;
+			}
+
+			// If there is one method, we can hide the radio input, unless the shopper needs it.
+			if (
+				1 === $payment_methods.length &&
+				! wc_checkout_form.keepPaymentMethodRadioVisible
+			) {
 				$payment_methods.eq( 0 ).hide();
 			}
 
@@ -260,8 +278,11 @@ jQuery( function ( $ ) {
 				);
 			}
 
-			// If there are none selected, select the first.
-			if ( 0 === $payment_methods.filter( ':checked' ).length ) {
+			// If there are none selected, select the first, unless the server selected none.
+			if (
+				0 === $payment_methods.filter( ':checked' ).length &&
+				! serverSelectedNone
+			) {
 				$payment_methods.eq( 0 ).prop( 'checked', true );
 			}
 
@@ -581,7 +602,7 @@ jQuery( function ( $ ) {
 						pattern = new RegExp(
 							// eslint-disable-next-line max-len
 							/^([a-z\d!#$%&'*+\-\/=?^_`{|}~\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]+(\.[a-z\d!#$%&'*+\-\/=?^_`{|}~\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]+)*|"((([ \t]*\r\n)?[ \t]+)?([\x01-\x08\x0b\x0c\x0e-\x1f\x7f\x21\x23-\x5b\x5d-\x7e\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]|\\[\x01-\x09\x0b\x0c\x0d-\x7f\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]))*(([ \t]*\r\n)?[ \t]+)?")@(([a-z\d\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]|[a-z\d\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF][a-z\d\-._~\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]*[a-z\d\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF])\.)+([a-z\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]|[a-z\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF][a-z\d\-._~\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]*[0-9a-z\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF])\.?$/i
-						); // eslint-disable-line max-len
+						);  
 
 						if ( ! pattern.test( $this.val() ) ) {
 							$this.attr( 'aria-invalid', 'true' );
@@ -589,7 +610,7 @@ jQuery( function ( $ ) {
 								.removeClass( 'woocommerce-validated' )
 								.addClass(
 									'woocommerce-invalid woocommerce-invalid-email'
-								); // eslint-disable-line max-len
+								);  
 							validated = false;
 						}
 					}
@@ -624,7 +645,7 @@ jQuery( function ( $ ) {
 						.removeClass(
 							'woocommerce-invalid woocommerce-invalid-required-field woocommerce-invalid-email woocommerce-invalid-phone'
 						)
-						.addClass( 'woocommerce-validated' ); // eslint-disable-line max-len
+						.addClass( 'woocommerce-validated' );  
 				}
 			}
 		},
@@ -740,6 +761,7 @@ jQuery( function ( $ ) {
 					.toString()
 					.replace( '%%endpoint%%', 'update_order_review' ),
 				data: data,
+				wc_form_encoding: true,
 				success: function ( data ) {
 					// Reload the page if requested
 					if ( data && true === data.reload ) {
@@ -863,10 +885,10 @@ jQuery( function ( $ ) {
 					// Add notices returned by this event.
 					if ( rendersNotices ) {
 						$form.prepend(
-							'<div class="woocommerce-NoticeGroup woocommerce-NoticeGroup-updateOrderReview">' +
+							'<div class="woocommerce-notices-wrapper woocommerce-NoticeGroup woocommerce-NoticeGroup-updateOrderReview">' +
 								data.messages +
 								'</div>'
-						); // eslint-disable-line max-len
+						);  
 					} else if ( data && 'failure' === data.result ) {
 						// A response that reports a notice without carrying one: render it as-is.
 						$form.prepend( data );
@@ -1018,6 +1040,7 @@ jQuery( function ( $ ) {
 					type: 'POST',
 					url: wc_checkout_params.checkout_url,
 					data: $form.serialize(),
+					wc_form_encoding: true,
 					dataType: 'json',
 					success: function ( result ) {
 						// Detach the unload handler that prevents a reload / redirect
@@ -1086,7 +1109,7 @@ jQuery( function ( $ ) {
 									'<div class="woocommerce-error">' +
 										wc_checkout_params.i18n_checkout_error +
 										'</div>'
-								); // eslint-disable-line max-len
+								);  
 							}
 						}
 					},
@@ -1127,10 +1150,10 @@ jQuery( function ( $ ) {
 				'.woocommerce-NoticeGroup-checkout, .woocommerce-error, .woocommerce-message, .is-error, .is-success'
 			).remove();
 			wc_checkout_form.$checkout_form.prepend(
-				'<div class="woocommerce-NoticeGroup woocommerce-NoticeGroup-checkout">' +
+				'<div class="woocommerce-notices-wrapper woocommerce-NoticeGroup woocommerce-NoticeGroup-checkout">' +
 					error_message +
 					'</div>'
-			); // eslint-disable-line max-len
+			);  
 			wc_checkout_form.$checkout_form
 				.removeClass( 'processing' )
 				.unblock();
@@ -1324,6 +1347,7 @@ jQuery( function ( $ ) {
 					.toString()
 					.replace( '%%endpoint%%', 'apply_coupon' ),
 				data: data,
+				wc_form_encoding: true,
 				success: function ( response ) {
 					$(
 						'.woocommerce-error, .woocommerce-message, .is-error, .is-success, .checkout-inline-error-message'
@@ -1398,6 +1422,7 @@ jQuery( function ( $ ) {
 					.toString()
 					.replace( '%%endpoint%%', 'remove_coupon' ),
 				data: data,
+				wc_form_encoding: true,
 				success: function ( code ) {
 					$(
 						'.woocommerce-error, .woocommerce-message, .is-error, .is-success'
