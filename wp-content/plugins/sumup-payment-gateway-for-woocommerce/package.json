@@ -32,7 +32,7 @@
     "@biomejs/biome": "^2.6.10",
     "@wordpress/babel-preset-default": "8.55.0",
     "@wordpress/jest-preset-default": "14.2.0",
-    "@wordpress/scripts": "^37.0.0",
+    "@wordpress/scripts": "^37.3.0",
     "archiver": "^8.0.0",
     "babel-jest": "30.5.2",
     "jest": "30.5.2",
