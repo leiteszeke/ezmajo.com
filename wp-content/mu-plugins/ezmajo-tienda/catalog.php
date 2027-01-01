@@ -154,6 +154,15 @@ add_filter( 'render_block_woocommerce/product-collection', function ( $html, $bl
 	return $html;
 }, 20, 2 ); // after WooCommerce injects its notices container into the block's first <div>
 
+// Keep the shop and its categories out of Google while they only say "Muy pronto"; indexed again with the first product.
+add_filter( 'wpseo_robots_array', function ( $robots ) {
+	global $wp_query;
+	if ( ( is_shop() || is_product_category() ) && 0 === (int) $wp_query->post_count ) {
+		$robots['index'] = 'noindex';
+	}
+	return $robots;
+} );
+
 // The theme's catalogue template carries core's "no results" block, which runs its own (posts) query and showed
 // "No se han encontrado productos..." under the products. The empty case is handled with the filter chips below.
 add_filter( 'render_block_core/query-no-results', function ( $html ) {

@@ -26,6 +26,8 @@ function ezmajo_business() {
 		'lng'           => 2.1481135,
 		'maps_url'      => 'https://maps.google.com/?cid=16293754735231472786',
 		'instagram'     => 'https://www.instagram.com/ezmajo',
+		'description'   => 'Tienda de arreglos de ropa en el Eixample, Barcelona: bajos, ajustes, transformaciones y bordados.',
+		'services'      => array( 'Bajos de pantalones, vestidos y faldas', 'Reparación de costuras', 'Entallados y ajustes de cintura, mangas y hombros', 'Transformación de prendas', 'Bordados personalizados' ),
 		'hours'         => array(
 			array(
 				'label' => 'Lunes a jueves',
@@ -111,6 +113,10 @@ add_filter( 'wpseo_schema_organization', function ( $data ) {
 	);
 	$data['hasMap']        = $b['maps_url'];
 	$data['areaServed']    = $b['city'];
+	$data['description']   = $b['description'];
+	$data['makesOffer']    = array_map( function ( $service ) {
+		return array( '@type' => 'Offer', 'itemOffered' => array( '@type' => 'Service', 'name' => $service ) );
+	}, $b['services'] );
 	$data['sameAs']        = array_values( array_unique( array_merge( (array) ( $data['sameAs'] ?? array() ), array( $b['instagram'], $b['maps_url'] ) ) ) );
 
 	$data['openingHoursSpecification'] = array();
